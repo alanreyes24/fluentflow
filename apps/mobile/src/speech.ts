@@ -175,6 +175,25 @@ export function speak(text: string, language: TargetLanguage): boolean {
   return speakWithSystemVoice(trimmed, language);
 }
 
+/**
+ * Speak `text` with the device's own voice, never Gemini, interrupting
+ * anything still being read. For example sentences: each is new text, so a
+ * Gemini clip would be a fresh billed request for one listen.
+ *
+ * @returns false when there is no system voice for the language.
+ */
+export function speakWithSystem(text: string, language: TargetLanguage): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  stopSpeaking();
+  return speakWithSystemVoice(trimmed, language);
+}
+
+/** Whether this device has its own voice for the language. */
+export function useCanSpeakWithSystem(language: TargetLanguage | undefined): boolean {
+  return useSpeechVoice(language) !== null;
+}
+
 export type SpeechFallbackReason = 'daily-limit' | 'error';
 const fallbackListeners = new Set<(reason: SpeechFallbackReason) => void>();
 

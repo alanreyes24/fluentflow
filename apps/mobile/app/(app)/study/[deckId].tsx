@@ -46,8 +46,10 @@ import {
   onSpeechFallback,
   prefetchSpeech,
   speak,
+  speakWithSystem,
   stopSpeaking,
   useCanSpeak,
+  useCanSpeakWithSystem,
 } from '../../../src/speech';
 import { useLayout, useTheme } from '../../../src/ui/theme';
 
@@ -886,6 +888,7 @@ export default function StudyScreen() {
                           generating={generating}
                           onRegenerate={regenerate}
                           onWordPress={captureWord}
+                          language={card.language}
                         />
                       ) : null}
                       {deck?.showGrammarNotes !== false && card.grammarNotes?.length ? (
@@ -1165,15 +1168,22 @@ function ExampleBlock({
   generating,
   onRegenerate,
   onWordPress,
+  language,
 }: {
   result: ExampleResult | null;
   generating: boolean;
   onRegenerate: () => void;
   onWordPress: (word: string, sentence: string) => void;
+  language: Card['language'];
 }) {
   const { t } = useI18n();
   const theme = useTheme();
   const { compact } = useLayout();
+  // Examples are read by the device's voice (the macOS one in the desktop
+  // app), not Gemini: every sentence is new text, and a clip apiece would be
+  // a billed request for one listen.
+  const canSpeak = useCanSpeakWithSystem(language);
+  const onSpeak = useCallback((sentence: string) => speakWithSystem(sentence, language), [language]);
 
   if (generating && !result) {
     return <Loading label={t('generatingExamples')} />;
@@ -1210,6 +1220,7 @@ function ExampleBlock({
           sentence={example}
           translation={result.translations?.[index]}
           onWordPress={onWordPress}
+          onSpeak={canSpeak ? onSpeak : undefined}
         />
       ))}
 
@@ -1242,12 +1253,16 @@ function SentenceWords({
   sentence,
   translation,
   onWordPress,
+  onSpeak,
 }: {
   sentence: string;
   /** English rendering shown beneath the sentence, for Bosnian cards. */
   translation?: string;
   onWordPress: (word: string, sentence: string) => void;
+  /** Reads the sentence aloud; absent when there is no voice to read it. */
+  onSpeak?: (sentence: string) => void;
 }) {
+  const { t } = useI18n();
   const theme = useTheme();
   const { compact, touch } = useLayout();
   const tokens = sentence.match(/[\p{L}\p{M}\p{N}]+(?:['’-][\p{L}\p{M}\p{N}]+)*|[^\p{L}\p{M}\p{N}]+/gu) ?? [sentence];
@@ -1308,6 +1323,24 @@ function SentenceWords({
             </Label>
           );
         })}
+        {onSpeak ? (
+          // Inside the wrapping row, so it follows the last word rather than
+          // taking a line or a column of its own.
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t('readSentenceAloud')}
+            onPress={() => onSpeak(sentence)}
+            hitSlop={8}
+            style={({ pressed }) => [
+              styles.sentenceSpeak,
+              touch ? styles.sentenceSpeakTouch : null,
+              { borderRadius: theme.radius.sm },
+              pressed ? { backgroundColor: theme.colors.accentSoft } : null,
+            ]}
+          >
+            <Icon name="volume" size={15} color={theme.colors.textFaint} />
+          </Pressable>
+        ) : null}
       </View>
       {translation ? (
         // Smaller than the sentence so it reads as a gloss, not a second
@@ -1459,6 +1492,8 @@ const styles = StyleSheet.create({
   },
   sentenceText: { includeFontPadding: false },
   sentenceTranslation: { marginTop: 2 },
+  sentenceSpeak: { marginLeft: 6, padding: 2 },
+  sentenceSpeakTouch: { padding: 6 },
   wordButton: {
     borderBottomWidth: 1,
     borderRadius: 3,
