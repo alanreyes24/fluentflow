@@ -3,7 +3,7 @@ import type { Card, CardPhase, Deck, TargetLanguage } from '../types.js';
 import { detectLanguage, type LanguageDetection } from '../language.js';
 import { stableId } from '../id.js';
 import { MIN_EASE_FACTOR, DEFAULT_EASE_FACTOR, statusFor, collectionDayKey } from '../scheduler.js';
-import { isSentenceFront } from '../text/sentence.js';
+import { isSentenceDeck } from '../text/sentence.js';
 import { stripHtml } from './html.js';
 import { extractNote, mapFields, splitFields, type FieldMapping, type NoteTypeField } from './fields.js';
 
@@ -329,9 +329,7 @@ export async function parseApkg(
 function hideExamplesForSentenceDecks(decks: Map<string, Deck>, cards: Card[]): void {
   for (const deck of decks.values()) {
     const fronts = cards.filter((card) => card.deckId === deck.id).map((card) => card.front);
-    if (fronts.length === 0) continue;
-    const sentences = fronts.filter(isSentenceFront).length;
-    if (sentences / fronts.length >= 0.8) deck.showExamples = false;
+    if (isSentenceDeck(fronts)) deck.showExamples = false;
   }
 }
 

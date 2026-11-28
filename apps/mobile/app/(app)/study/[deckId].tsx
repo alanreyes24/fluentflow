@@ -7,8 +7,10 @@ import {
   RATINGS,
   deckScheduling,
   fuzzRandomForCard,
+  isSentenceDeck,
   review,
   schedulingStateFor,
+  wordDeckFor,
   type Card,
   type Deck,
   type RatingName,
@@ -80,7 +82,7 @@ export default function StudyScreen() {
   // A tablet held upright is under the wide breakpoint but still has room to
   // set the card as a card rather than a full-height panel.
   const roomy = wide || tablet;
-  const { repository, examples: exampleService, refreshDecks, user, remoteChanges, settings } = useApp();
+  const { repository, examples: exampleService, decks, refreshDecks, user, remoteChanges, settings } = useApp();
   const fsrsParameters = settings.fsrs?.parameters ?? undefined;
 
   const [deck, setDeck] = useState<Deck | null>(null);
@@ -568,7 +570,10 @@ export default function StudyScreen() {
   const captureWord = useCallback(
     (word: string, sentence: string) => {
       if (!card || !deck || !repository || !user) return;
-      const key = `${deck.id}:${word.trim().toLocaleLowerCase()}`;
+      // A word picked out of a sentence deck is vocabulary: it goes to the
+      // word deck for the language, not in among the sentences.
+      const target = wordDeckFor(deck, decks, isSentenceDeck(queue.map((item) => item.front)));
+      const key = `${target.id}:${word.trim().toLocaleLowerCase()}`;
       if (addingWords.current.has(key)) return;
       addingWords.current.add(key);
 
@@ -592,13 +597,13 @@ export default function StudyScreen() {
           const spelled = normalizedFrontFrom(resolved, word, meaning);
           const normalizedWord = await normalizeCardFront(spelled, card.language, meaning);
 
-          const existing = await repository.findCardByFront(deck.id, normalizedWord);
+          const existing = await repository.findCardByFront(target.id, normalizedWord);
           if (existing) {
-            showToast(t('wordAlreadyInDeck'));
+            showToast(t('wordAlreadyInDeck', { deck: target.name }));
             return;
           }
-          await repository.addCard(user.id, deck, normalizedWord, meaning, [sentence]);
-          showToast(t('wordAdded', { deck: deck.name }));
+          await repository.addCard(user.id, target, normalizedWord, meaning, [sentence]);
+          showToast(t('wordAdded', { deck: target.name }));
           await refreshDecks();
         } catch (cause) {
           showToast(cause instanceof Error ? cause.message : String(cause));
@@ -607,7 +612,7 @@ export default function StudyScreen() {
         }
       })();
     },
-    [card, deck, repository, user, showToast, t, refreshDecks],
+    [card, deck, decks, queue, repository, user, showToast, t, refreshDecks],
   );
 
   const gestures = useCardGestures({

@@ -163,7 +163,7 @@ export const en = {
   on: 'On',
   off: 'Off',
   wordAdded: 'Added to {deck}',
-  wordAlreadyInDeck: 'That word is already in this deck.',
+  wordAlreadyInDeck: 'That word is already in {deck}.',
   wordMeaningUnavailable: 'Could not find a meaning for that word.',
   bury: 'Bury until tomorrow',
   suspend: 'Suspend card',
@@ -358,7 +358,7 @@ export const en = {
   missesCount: '{count} Again ratings',
   leech: 'Leech',
   duplicateCard: 'Duplicate card',
-  duplicateCardHint: 'That word is already in this deck.',
+  duplicateCardHint: 'That word is already in {deck}.',
 
   // Session
   sessionAccuracy: 'Accuracy',
@@ -532,7 +532,7 @@ const es: Strings = {
   on: 'Sí',
   off: 'No',
   wordAdded: 'Añadida a {deck}',
-  wordAlreadyInDeck: 'Esa palabra ya está en este mazo.',
+  wordAlreadyInDeck: 'Esa palabra ya está en {deck}.',
   wordMeaningUnavailable: 'No se pudo encontrar un significado para esa palabra.',
   bury: 'Enterrar hasta mañana',
   suspend: 'Suspender tarjeta',
@@ -718,7 +718,7 @@ const es: Strings = {
   missesCount: '{count} calificaciones de Otra vez',
   leech: 'Repetida muchas veces',
   duplicateCard: 'Tarjeta duplicada',
-  duplicateCardHint: 'Esa palabra ya está en este mazo.',
+  duplicateCardHint: 'Esa palabra ya está en {deck}.',
 
   sessionAccuracy: 'Acierto',
   intervalMinutes: '{count} min',
@@ -882,7 +882,7 @@ const bs: Strings = {
   on: 'Da',
   off: 'Ne',
   wordAdded: 'Dodano u {deck}',
-  wordAlreadyInDeck: 'Ta riječ je već u ovom špilu.',
+  wordAlreadyInDeck: 'Ta riječ je već u špilu {deck}.',
   wordMeaningUnavailable: 'Nije moguće pronaći značenje te riječi.',
   bury: 'Zakopaj do sutra',
   suspend: 'Suspenduj karticu',
@@ -1068,7 +1068,7 @@ const bs: Strings = {
   missesCount: '{count} ocjena Ponovo',
   leech: 'Problematična kartica',
   duplicateCard: 'Duplikat kartice',
-  duplicateCardHint: 'Ta riječ je već u ovom špilu.',
+  duplicateCardHint: 'Ta riječ je već u špilu {deck}.',
 
   sessionAccuracy: 'Tačnost',
   intervalMinutes: '{count} min',
