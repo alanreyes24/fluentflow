@@ -3,6 +3,7 @@ import type { Card, CardPhase, Deck, TargetLanguage } from '../types.js';
 import { detectLanguage, type LanguageDetection } from '../language.js';
 import { stableId } from '../id.js';
 import { MIN_EASE_FACTOR, DEFAULT_EASE_FACTOR, statusFor, collectionDayKey } from '../scheduler.js';
+import { isSentenceFront } from '../text/sentence.js';
 import { stripHtml } from './html.js';
 import { extractNote, mapFields, splitFields, type FieldMapping, type NoteTypeField } from './fields.js';
 
@@ -332,10 +333,6 @@ function hideExamplesForSentenceDecks(decks: Map<string, Deck>, cards: Card[]): 
     const sentences = fronts.filter(isSentenceFront).length;
     if (sentences / fronts.length >= 0.8) deck.showExamples = false;
   }
-}
-
-function isSentenceFront(front: string): boolean {
-  return /[.!?…]["'”’»)]*$/.test(front.trim());
 }
 
 /**

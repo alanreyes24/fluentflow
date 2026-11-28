@@ -1,4 +1,5 @@
 import { LANGUAGE_NAMES_EN, type TargetLanguage } from '../types.js';
+import { isSentenceFront } from '../text/sentence.js';
 
 /**
  * What the model is asked for, when a card needs example sentences.
@@ -32,9 +33,20 @@ const LANGUAGE_INSTRUCTIONS: Record<TargetLanguage, (word: string, count: number
     'Ako je riječ o ustaljenom izrazu, koristi njegov najprirodniji oblik.',
 };
 
+/** The same ask for a card whose front is a whole sentence. */
+const SENTENCE_LANGUAGE_INSTRUCTIONS: Record<TargetLanguage, (sentence: string, count: number) => string> = {
+  es: (sentence, count) =>
+    `Escribe ${count} frases nuevas y naturales en español que reutilicen la expresión clave de "${sentence}" en otras situaciones. ` +
+    'No repitas la frase original. Usa la colocación más natural para un hablante nativo; no traduzcas literalmente del inglés.',
+  bs: (sentence, count) =>
+    `Napiši ${count} nove prirodne rečenice na bosanskom jeziku koje ponovo koriste ključni izraz iz rečenice "${sentence}" u drugim situacijama. ` +
+    'Ne ponavljaj originalnu rečenicu. Koristi prirodne kolokacije i padeže; ne prevodi doslovno s engleskog.',
+};
+
 export function buildInstruction(input: ExamplePromptInput): string {
   const count = input.count ?? 2;
   const languageName = LANGUAGE_NAMES_EN[input.language];
+  if (isSentenceFront(input.word)) return buildSentenceInstruction(input, count, languageName);
   const localized = LANGUAGE_INSTRUCTIONS[input.language](input.word, count);
   // Stated as a constraint, not a hint: given `petar` / "to feel like", the
   // model wrote about crowded clubs and crashing servers, because those senses
@@ -56,6 +68,30 @@ export function buildInstruction(input: ExamplePromptInput): string {
     ` Use "${input.word}" itself in each sentence; a conjugated or inflected form is fine, but never swap it for a synonym or a different word with the same meaning.` +
     ' If the word is colloquial, slang or regional, write the sentences in the register and region where it is natural.' +
     ' If a sentence would sound unnatural, change the context around the word, not the word itself.' +
+    outputFormat(input.language)
+  );
+}
+
+/**
+ * A sentence card already is an example of itself, so asking for sentences
+ * that "use" it would only get it repeated back. What helps instead is the
+ * card's key expression or construction shown again in new situations: "Baš
+ * ti hvala." becomes "Baš ti hvala na pomoći oko selidbe."
+ */
+function buildSentenceInstruction(input: ExamplePromptInput, count: number, languageName: string): string {
+  const meaning = input.meaning ? ` It means "${input.meaning}" in English.` : '';
+  return (
+    `The flashcard is the ${languageName} sentence "${input.word}".` +
+    meaning +
+    ` Generate ${count} new example sentences in ${languageName} that reuse its key expression, idiom or grammatical construction in a different situation.` +
+    ` ${SENTENCE_LANGUAGE_INSTRUCTIONS[input.language](input.word, count)}` +
+    ' Keep the words that carry the meaning of the original (an inflected form is fine) and change the context around them.' +
+    ' Never repeat the original sentence, and never just swap a single noun.' +
+    ' The sentences must sound like natural, contemporary usage to a native speaker.' +
+    ' The first sentence must be simple, using everyday vocabulary, ideally 5-10 words.' +
+    ' The second sentence must be more complex: 12-20 words, with a subordinate clause, contrast, cause-and-effect relationship, or hypothetical situation.' +
+    ' If more than two sentences are requested, keep the additional sentences at the more complex level.' +
+    ' If the original is colloquial or regional, keep that register.' +
     outputFormat(input.language)
   );
 }

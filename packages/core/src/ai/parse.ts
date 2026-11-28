@@ -1,4 +1,5 @@
 import type { TargetLanguage } from '../types.js';
+import { isSentenceFront } from '../text/sentence.js';
 
 /**
  * Turning raw model output into example sentences.
@@ -202,9 +203,31 @@ function rejectionReason(
   // The model sometimes returns the instruction rather than an answer.
   if (/\b(?:json|array|format|instruct|generate \d)\b/i.test(text)) return 'echoes the prompt';
 
+  if (isSentenceFront(config.word)) {
+    if (equivalent(text, config.word)) return 'repeats the card';
+    if (!reusesSentence(text, config.word)) return 'does not reuse the sentence';
+    return null;
+  }
+
   if (!containsWord(text, config.word)) return 'does not use the word';
 
   return null;
+}
+
+/**
+ * Whether an example written for a sentence card carries over its wording.
+ *
+ * The whole card sentence will not appear (the prompt asks for it not to), so
+ * the bar is one of its meaning-bearing words, inflection allowed: "hvala" for
+ * "Baš ti hvala.", "apoteka" for "Gdje je najbliža apoteka?". Short function
+ * words only count when the card has nothing longer ("Ja sam.").
+ */
+export function reusesSentence(example: string, cardSentence: string): boolean {
+  const exampleTokens = fold(example).split(/[^a-z0-9]+/).filter(Boolean);
+  const cardTokens = fold(cardSentence).split(/[^a-z0-9]+/).filter(Boolean);
+  const content = cardTokens.filter((token) => token.length >= 4);
+  const keys = content.length > 0 ? content : cardTokens;
+  return keys.some((key) => exampleTokens.some((token) => tokenMatches(token, key)));
 }
 
 /**

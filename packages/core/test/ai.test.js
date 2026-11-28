@@ -81,6 +81,62 @@ test('clean JSON output parses directly', () => {
   assert.deepEqual(result.examples, ['Ella habla español.', 'Hablamos todos los dias.']);
 });
 
+test('a sentence card asks for its key expression in new situations, not the sentence itself', () => {
+  const instruction = buildInstruction({ word: 'Baš ti hvala.', meaning: 'Thank you very much.', language: 'bs' });
+
+  assert.match(instruction, /flashcard is the Bosnian sentence "Baš ti hvala\."/);
+  assert.match(instruction, /Thank you very much\./);
+  assert.match(instruction, /reuse its key expression/);
+  assert.match(instruction, /Never repeat the original sentence/);
+  assert.match(instruction, /ključni izraz/);
+  assert.match(instruction, /"translation" field/);
+  // The word-card wording would ask for the whole sentence inside each example.
+  assert.doesNotMatch(instruction, /using the word/);
+});
+
+test('a word card keeps the word-card instruction', () => {
+  assert.match(buildInstruction({ word: 'knjiga', language: 'bs' }), /using the word "knjiga"/);
+});
+
+test('examples for a sentence card reuse its wording without repeating it', () => {
+  const raw = JSON.stringify([
+    { sentence: 'Baš ti hvala na pomoći.', translation: 'Thank you so much for the help.' },
+    { sentence: 'Baš ti hvala.', translation: 'Thank you very much.' },
+    { sentence: 'Idemo u kino večeras.', translation: 'We are going to the cinema tonight.' },
+    { sentence: 'Hvala vam što ste došli iako je padala kiša cijeli dan.', translation: 'Thank you for coming even though it rained all day.' },
+  ]);
+  const result = parseExamples(raw, { word: 'Baš ti hvala.', language: 'bs' });
+
+  assert.deepEqual(result.examples, [
+    'Baš ti hvala na pomoći.',
+    'Hvala vam što ste došli iako je padala kiša cijeli dan.',
+  ]);
+  assert.deepEqual(result.translations, [
+    'Thank you so much for the help.',
+    'Thank you for coming even though it rained all day.',
+  ]);
+  assert.deepEqual(
+    result.rejected.map((entry) => entry.reason),
+    ['repeats the card', 'does not reuse the sentence'],
+  );
+});
+
+test('a sentence card gets model examples rather than the offline fallback', async () => {
+  const result = await generateExamples(
+    { word: 'Gdje je najbliža apoteka?', meaning: 'Where is the nearest pharmacy?', language: 'bs' },
+    {
+      infer: async () => JSON.stringify([
+        { sentence: 'Apoteka je zatvorena nedjeljom.', translation: 'The pharmacy is closed on Sundays.' },
+        { sentence: 'Pitao sam prolaznika gdje je najbliža pekara jer sam bio gladan.', translation: 'I asked a passer-by where the nearest bakery was because I was hungry.' },
+      ]),
+    },
+  );
+
+  assert.equal(result.source, 'model');
+  assert.equal(result.examples.length, 2);
+  assert.equal(result.translations?.length, 2);
+});
+
 test('a JSON array wrapped in chatter and markdown is recovered', () => {
   const raw = 'Sure! Here are two example sentences:\n```json\n["Ella habla espanol.", "Habla dos idiomas."]\n```\n';
   const result = parseExamples(raw, es);
