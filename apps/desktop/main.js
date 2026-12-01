@@ -651,9 +651,11 @@ function registerAiHandlers() {
    * benefit at all.
    */
   ipcMain.handle('ai:cloud:set', (_event, request) => {
-    const { apiKey, model } = request ?? {};
+    const { apiKey, model, speechServer, speechServerToken } = request ?? {};
     try {
       if (typeof model === 'string') cloud.setModel(model);
+      if (typeof speechServer === 'string') cloud.setSpeechServer(speechServer);
+      if (typeof speechServerToken === 'string') cloud.setSpeechServerToken(speechServerToken);
       if (typeof apiKey === 'string') return { ok: true, status: cloud.setApiKey(apiKey) };
       return { ok: true, status: cloud.status() };
     } catch (error) {

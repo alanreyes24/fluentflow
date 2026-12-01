@@ -631,3 +631,69 @@ test('uploaded deck recordings play back for their owner only, and must be audio
   const badId = await json('/api/speech/recordings', { recordings: [{ id: '../x', audio: mp3.toString('base64') }] }, { user: 'pia' });
   assert.equal(badId.status, 400);
 });
+
+test('OmniVoice voices go to OMNIVOICE_URL with its token, and are kept', async () => {
+  const realFetch = globalThis.fetch;
+  const gpuCalls: { body: Record<string, unknown>; authorization: string | null }[] = [];
+  let gpuUp = true;
+  const { pcmToWav } = await import('@fluentflow/core');
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (!url.startsWith('http://gpu.example:8765/')) return realFetch(input, init);
+    if (!gpuUp) throw new TypeError('fetch failed');
+    gpuCalls.push({
+      body: JSON.parse(String(init?.body)),
+      authorization: new Headers(init?.headers).get('authorization'),
+    });
+    return new Response(pcmToWav(new Uint8Array(24_000)), { headers: { 'content-type': 'audio/wav' } });
+  }) as typeof fetch;
+
+  const shared = new MemoryStore();
+  const start = async (env: Record<string, string>) => {
+    const config = loadConfig({ FLUENTFLOW_MODE: 'local', PORT: '0', ...env } as NodeJS.ProcessEnv);
+    const app = createApp({ config, store: shared });
+    const s = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    return { s, url: `http://127.0.0.1:${(s.address() as AddressInfo).port}` };
+  };
+  const ask = (url: string, text: string, user = 'rita') =>
+    realFetch(`${url}/api/ai/speech`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer local:${user}` },
+      body: JSON.stringify({ text, language: 'bs', voice: 'omnivoice:female' }),
+    });
+
+  try {
+    const connected = await start({ OMNIVOICE_URL: 'http://gpu.example:8765', OMNIVOICE_TOKEN: 'tok' });
+    const status = await (await realFetch(`${connected.url}/api/ai/status`, { headers: { authorization: 'Bearer local:rita' } })).json();
+    assert.equal(status.omniVoice, true);
+
+    const made = await ask(connected.url, 'Šta ćemo sada?');
+    assert.equal(made.status, 200);
+    assert.equal(made.headers.get('content-type'), 'audio/wav');
+    assert.deepEqual(gpuCalls, [
+      { body: { text: 'Šta ćemo sada?', language: 'bs', voice: 'female' }, authorization: 'Bearer tok' },
+    ]);
+    await new Promise<void>((resolve) => connected.s.close(() => resolve()));
+
+    // With the GPU machine off, a stored clip still plays and a new one is a clear 503.
+    gpuUp = false;
+    const offline = await start({ OMNIVOICE_URL: 'http://gpu.example:8765' });
+    assert.equal((await ask(offline.url, 'Šta ćemo sada?', 'sam')).status, 200);
+    const missing = await ask(offline.url, 'Nova rečenica.');
+    assert.equal(missing.status, 503);
+    assert.match((await missing.json()).message, /Can't reach the OmniVoice server/);
+    await new Promise<void>((resolve) => offline.s.close(() => resolve()));
+
+    // Without OMNIVOICE_URL the page is told so, and falls back to its own voice.
+    const unset = await start({});
+    const refused = await ask(unset.url, 'Još jedna rečenica.');
+    assert.equal(refused.status, 503);
+    assert.match((await refused.json()).message, /OMNIVOICE_URL/);
+    await new Promise<void>((resolve) => unset.s.close(() => resolve()));
+  } finally {
+    globalThis.fetch = realFetch;
+    await shared.close();
+  }
+});

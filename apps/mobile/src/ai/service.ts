@@ -85,7 +85,33 @@ export class ExampleService {
   private readonly resolved = new Set<string>();
   private draining = false;
 
+  /** Told about every set of sentences as it is ready; see {@link onExamples}. */
+  private readonly listeners = new Set<(card: Card, result: ExampleResult) => void>();
+
   constructor(private readonly repository: Repository) {}
+
+  /**
+   * Hear about a card's sentences as soon as they exist, whether for the card
+   * on screen or one prefetched ahead. The study screen uses it to make their
+   * audio before the card is reached.
+   */
+  onExamples(listener: (card: Card, result: ExampleResult) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private announce(card: Card, result: ExampleResult): void {
+    if (result.source === 'fallback' || result.examples.length === 0) return;
+    for (const listener of this.listeners) {
+      try {
+        listener(card, result);
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
+  }
 
   /**
    * Examples for a card, generating them if needed.
@@ -97,7 +123,9 @@ export class ExampleService {
     const fresh = force;
 
     if (!fresh && reusable(card, card.examples, card.exampleTranslations)) {
-      return { examples: card.examples, translations: card.exampleTranslations, source: 'cache', durationMs: 0 };
+      const cached: ExampleResult = { examples: card.examples, translations: card.exampleTranslations, source: 'cache', durationMs: 0 };
+      this.announce(card, cached);
+      return cached;
     }
 
     const key = cacheKey(card);
@@ -113,6 +141,7 @@ export class ExampleService {
       if (result.source !== 'fallback' && result.examples.length > 0) {
         await this.attachToCard(card, result.examples, result.translations);
       }
+      this.announce(card, result);
       return result;
     }
 
@@ -120,7 +149,10 @@ export class ExampleService {
     // at this card, and there is one set of threads to decode with.
     this.cancelSpeculation(key);
 
-    return this.track(key, this.generate(card, fresh));
+    return this.track(key, this.generate(card, fresh)).then((result) => {
+      this.announce(card, result);
+      return result;
+    });
   }
 
   /**
@@ -181,7 +213,7 @@ export class ExampleService {
         const abort = new AbortController();
         this.speculating = { key, card, abort };
         try {
-          await this.track(key, this.generate(card, false, abort.signal));
+          this.announce(card, await this.track(key, this.generate(card, false, abort.signal)));
         } catch {
           // Nobody is waiting on a prefetch, so nothing here is worth
           // surfacing. The reveal runs the same path again and shows a

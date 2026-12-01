@@ -1,5 +1,5 @@
 import type { Card } from '@fluentflow/core';
-import { prioritizeForSpeech } from '../src/state/speech-backfill';
+import { prioritizeForSpeech, speechItemsFor } from '../src/state/speech-backfill';
 
 /**
  * The order card audio is made in.
@@ -83,5 +83,25 @@ describe('prioritizeForSpeech', () => {
   it('leaves out deleted and blank cards', () => {
     const cards = [card('kept'), card('gone', { deleted: true }), card('blank', { front: '  ' })];
     expect(prioritizeForSpeech(cards, NOW).map((entry) => entry.id)).toEqual(['kept']);
+  });
+});
+
+describe('speechItemsFor', () => {
+  const cards = [
+    card('uno', { examples: ['Tengo uno.', ' '] }),
+    card('dos', { examples: ['Son las dos.'] }),
+  ];
+
+  it('voices every example sentence after the cards when the voice is OmniVoice', () => {
+    expect(speechItemsFor(cards, 'omnivoice:female', NOW).map((item) => item.text)).toEqual([
+      'uno',
+      'dos',
+      'Tengo uno.',
+      'Son las dos.',
+    ]);
+  });
+
+  it('leaves examples out for Gemini voices, which have a daily cap', () => {
+    expect(speechItemsFor(cards, 'Aoede', NOW).map((item) => item.text)).toEqual(['uno', 'dos']);
   });
 });

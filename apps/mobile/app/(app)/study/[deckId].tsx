@@ -43,13 +43,14 @@ import { Icon } from '../../../src/ui/Icon';
 import {
   autoReadEnabled,
   deckAudioEnabled,
+  examplesUseNaturalVoice,
   onSpeechFallback,
   prefetchSpeech,
   speak,
-  speakWithSystem,
+  speakExample,
   stopSpeaking,
   useCanSpeak,
-  useCanSpeakWithSystem,
+  useCanSpeakExample,
 } from '../../../src/speech';
 import { useLayout, useTheme } from '../../../src/ui/theme';
 
@@ -236,6 +237,17 @@ export default function StudyScreen() {
     if (!exampleService || deck?.showExamples === false || queue.length === 0) return;
     exampleService.prefetch(queue.slice(index));
   }, [exampleService, deck?.showExamples, queue, index]);
+
+  // With an OmniVoice voice, example sentences get clips too. Make them the
+  // moment the sentences exist (prefetched ones included), so an example's
+  // speaker plays at once instead of waiting on the GPU.
+  useEffect(() => {
+    if (!exampleService) return;
+    return exampleService.onExamples((exampleCard, result) => {
+      if (!examplesUseNaturalVoice(exampleCard.deckId)) return;
+      for (const sentence of result.examples) prefetchSpeech(sentence, exampleCard.language);
+    });
+  }, [exampleService]);
 
   useEffect(() => () => { exampleRequest.current += 1; }, [card?.id, index]);
 
@@ -889,6 +901,7 @@ export default function StudyScreen() {
                           onRegenerate={regenerate}
                           onWordPress={captureWord}
                           language={card.language}
+                          deckId={card.deckId}
                         />
                       ) : null}
                       {deck?.showGrammarNotes !== false && card.grammarNotes?.length ? (
@@ -1169,21 +1182,25 @@ function ExampleBlock({
   onRegenerate,
   onWordPress,
   language,
+  deckId,
 }: {
   result: ExampleResult | null;
   generating: boolean;
   onRegenerate: () => void;
   onWordPress: (word: string, sentence: string) => void;
   language: Card['language'];
+  deckId: string;
 }) {
   const { t } = useI18n();
   const theme = useTheme();
   const { compact } = useLayout();
   // Examples are read by the device's voice (the macOS one in the desktop
   // app), not Gemini: every sentence is new text, and a clip apiece would be
-  // a billed request for one listen.
-  const canSpeak = useCanSpeakWithSystem(language);
-  const onSpeak = useCallback((sentence: string) => speakWithSystem(sentence, language), [language]);
+  // a billed request for one listen. With an OmniVoice voice, made on the
+  // user's own GPU, they are read in that voice like their card, unless the
+  // deck's audio is switched off.
+  const canSpeak = useCanSpeakExample(language, deckId);
+  const onSpeak = useCallback((sentence: string) => speakExample(sentence, language, deckId), [language, deckId]);
 
   if (generating && !result) {
     return <Loading label={t('generatingExamples')} />;

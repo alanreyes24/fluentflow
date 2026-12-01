@@ -138,11 +138,73 @@ function model() {
   return read().model || DEFAULT_MODEL;
 }
 
-/** Forget everything, including the file. */
+/**
+ * The OmniVoice server that reads cards aloud on the user's own GPU (see
+ * tools/omnivoice), e.g. `http://my-desktop:8765`. Not a credential, but it
+ * names a machine on the user's network, so it is a setting rather than
+ * anything built in. An empty string removes it.
+ */
+function setSpeechServer(value) {
+  const settings = { ...read() };
+  const trimmed = String(value ?? '').trim().replace(/\/+$/, '');
+  if (trimmed) settings.speechServer = /^[a-z][\w+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  else delete settings.speechServer;
+  write(settings);
+  return status();
+}
+
+function speechServer() {
+  return read().speechServer || null;
+}
+
+/**
+ * The token the OmniVoice server asks for once it is reachable from the
+ * internet (`server.py --token`). A credential, so it is kept like the API
+ * key: in the keychain where there is one, and never handed to the renderer.
+ * An empty string removes it.
+ */
+function setSpeechServerToken(value) {
+  const settings = { ...read() };
+  const trimmed = String(value ?? '').trim();
+  if (!trimmed) {
+    delete settings.speechServerToken;
+    delete settings.speechServerTokenEncrypted;
+  } else if (safeStorage.isEncryptionAvailable()) {
+    settings.speechServerToken = safeStorage.encryptString(trimmed).toString('base64');
+    settings.speechServerTokenEncrypted = true;
+  } else {
+    settings.speechServerToken = trimmed;
+    settings.speechServerTokenEncrypted = false;
+  }
+  write(settings);
+  return status();
+}
+
+/** Main process only, like {@link apiKey}. */
+function speechServerToken() {
+  const settings = read();
+  if (!settings.speechServerToken) return null;
+  if (!settings.speechServerTokenEncrypted) return settings.speechServerToken;
+  try {
+    return safeStorage.decryptString(Buffer.from(settings.speechServerToken, 'base64'));
+  } catch (error) {
+    console.warn(`[fluentflow] stored speech server token could not be decrypted: ${error.message}`);
+    return null;
+  }
+}
+
+/** Forget the key and the model choice. The speech server and its token are not part of that. */
 function clear() {
   const file = settingsFile();
+  const { speechServer: server, speechServerToken: token, speechServerTokenEncrypted } = read();
   cached = {};
   if (existsSync(file)) unlinkSync(file);
+  if (server || token) {
+    write({
+      ...(server ? { speechServer: server } : {}),
+      ...(token ? { speechServerToken: token, speechServerTokenEncrypted } : {}),
+    });
+  }
   return status();
 }
 
@@ -158,6 +220,8 @@ function status() {
     encrypted: settings.encrypted !== false,
     keyUrl: KEY_URL,
     reason: configured ? undefined : `No API key. Get one at ${KEY_URL} and paste it here.`,
+    speechServer: speechServer(),
+    speechServerToken: Boolean(read().speechServerToken),
   };
 }
 
@@ -166,4 +230,18 @@ function reload() {
   cached = null;
 }
 
-module.exports = { apiKey, setApiKey, model, setModel, clear, status, reload, DEFAULT_MODEL, KEY_URL };
+module.exports = {
+  apiKey,
+  setApiKey,
+  model,
+  setModel,
+  speechServer,
+  setSpeechServer,
+  speechServerToken,
+  setSpeechServerToken,
+  clear,
+  status,
+  reload,
+  DEFAULT_MODEL,
+  KEY_URL,
+};

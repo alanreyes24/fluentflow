@@ -189,7 +189,7 @@ async function examples(request, signal) {
 
 /** What the UI needs to decide what to offer: both sources, separately. */
 function sources() {
-  return { dictionary: dictionary.status(), cloud: cloud.status() };
+  return { dictionary: dictionary.status(), cloud: cloud.status(), omniVoice: Boolean(cloud.speechServer()) };
 }
 
 async function chat(messages) {
@@ -211,10 +211,15 @@ function speechCacheDir() {
   return path.join(app.getPath('userData'), 'speech-cache');
 }
 
-/** Where one clip lives on disk, and the name it is cached under. */
+/**
+ * Where one clip lives on disk, and the name it is cached under. OmniVoice
+ * voices (`omnivoice:female`, ...) are made on the user's GPU server; every
+ * other voice is a Gemini one.
+ */
 function speechClipPath(core, text, language, voice) {
-  const model = process.env.GEMINI_SPEECH_MODEL || core.DEFAULT_SPEECH_MODEL;
-  const chosenVoice = core.isSpeechVoice(voice) ? voice : core.DEFAULT_SPEECH_VOICE;
+  const local = core.isOmniVoiceVoice(voice);
+  const model = local ? core.OMNIVOICE_MODEL : process.env.GEMINI_SPEECH_MODEL || core.DEFAULT_SPEECH_MODEL;
+  const chosenVoice = local || core.isSpeechVoice(voice) ? voice : core.DEFAULT_SPEECH_VOICE;
   const name = crypto
     .createHash('sha256')
     .update(core.speechCacheKey(text, language, chosenVoice, model))
@@ -295,6 +300,7 @@ async function speech({ text, language, voice }) {
   if (pending) return pending;
 
   const work = (async () => {
+    // A deck's own recording (a person reading the card) wins over any voice.
     for (const candidate of [recordingPath(core, text, language).file, file]) {
       try {
         return new Uint8Array(await readFile(candidate));
@@ -302,11 +308,14 @@ async function speech({ text, language, voice }) {
         // Not on disk.
       }
     }
-    const clip = await core.synthesizeSpeech(
-      { apiKey: cloud.apiKey(), model, voice: chosenVoice },
-      text,
-      language,
-    );
+    const clip = core.isOmniVoiceVoice(chosenVoice)
+      ? await core.synthesizeOmniVoice(
+          { endpoint: cloud.speechServer() ?? '', token: cloud.speechServerToken() },
+          text,
+          language,
+          chosenVoice,
+        )
+      : await core.synthesizeSpeech({ apiKey: cloud.apiKey(), model, voice: chosenVoice }, text, language);
     await mkdir(dir, { recursive: true });
     await writeFile(file, clip.audio);
     return clip.audio;
@@ -333,9 +342,20 @@ async function speech({ text, language, voice }) {
  * first paid tier) pauses the whole run until the reset time Gemini gives,
  * with nothing marked failed. A refused key stops the run, since every later
  * request would be refused too.
+ *
+ * An OmniVoice voice is made on the user's own GPU server, which has no cap and
+ * batches whatever arrives together, so the run keeps a full batch (16) in
+ * flight. A server that cannot be reached stops the run, like a refused key:
+ * the machine is asleep or off, and every card would fail the same way. The
+ * next launch, edit or sync asks again.
  */
 const SPEECH_MAX_CONCURRENCY = 4;
+const OMNIVOICE_CONCURRENCY = 16;
 const SPEECH_RETRY_LIMIT = 6;
+
+function maxConcurrency(core, voice) {
+  return core.isOmniVoiceVoice(voice) ? OMNIVOICE_CONCURRENCY : SPEECH_MAX_CONCURRENCY;
+}
 const backfill = {
   queue: [],
   queued: new Set(),
@@ -376,8 +396,11 @@ function reportBackfill() {
  */
 async function prepareSpeech(items, voice, onProgress) {
   const core = await loadCore();
-  if (!cloud.apiKey()) {
-    backfill.error = 'Add a Gemini API key in Settings to make card audio.';
+  const local = core.isOmniVoiceVoice(voice);
+  if (local ? !cloud.speechServer() : !cloud.apiKey()) {
+    backfill.error = local
+      ? 'Add your OmniVoice server address in Settings to make card audio.'
+      : 'Add a Gemini API key in Settings to make card audio.';
     onProgress?.(backfillStatus());
     return backfillStatus();
   }
@@ -397,7 +420,12 @@ async function prepareSpeech(items, voice, onProgress) {
   backfill.voice = voice;
   backfill.onProgress = onProgress;
   backfill.stopped = false;
-  // A daily-cap pause outlives a new to-do list; the cap has not reset.
+  // A daily-cap pause outlives a new to-do list; the cap has not reset. It is
+  // Gemini's cap, so it does not hold up an OmniVoice run.
+  if (local) {
+    backfill.pausedUntil = 0;
+    backfill.resumesAt = null;
+  }
   const paused = backfill.resumesAt && backfill.resumesAt > Date.now();
   backfill.error = paused ? backfill.error : null;
   backfill.total = wanted.size;
@@ -406,7 +434,7 @@ async function prepareSpeech(items, voice, onProgress) {
   // Replace the to-do list. Clips already being made finish on their own.
   backfill.queue = missing.filter((item) => !speechInFlight.has(item.name));
   backfill.queued = new Set(backfill.queue.map((item) => item.name));
-  backfill.concurrency = paused ? 1 : SPEECH_MAX_CONCURRENCY;
+  backfill.concurrency = paused && !local ? 1 : maxConcurrency(core, voice);
   reportBackfill();
   pumpBackfill();
   return backfillStatus();
@@ -455,7 +483,7 @@ async function makeClip(item, attempt = 0) {
       backfill.error = error.message;
       return;
     }
-    if (status === 401 || status === 403) {
+    if (status === 401 || status === 403 || error?.name === 'OmniVoiceUnreachableError') {
       backfill.stopped = true;
       backfill.error = error.message;
       backfill.queue = [];

@@ -133,6 +133,17 @@ describe('prefetching examples for upcoming cards', () => {
     expect(asked).toEqual(['nido', 'hablar', 'correr']);
   });
 
+  it('announces each card\'s sentences as they are ready, prefetched ones included', async () => {
+    const heard: string[] = [];
+    const stop = service.onExamples((card, result) => heard.push(`${card.front}: ${result.examples.length}`));
+    const queue = await queueOf('nido', 'hablar');
+    service.prefetch(queue);
+
+    await until(() => heard.length === 2, 'both prefetched cards to be announced');
+    expect(heard).toEqual(['nido: 2', 'hablar: 2']);
+    stop();
+  });
+
   it('runs one generation at a time', async () => {
     const queue = await queueOf('nido', 'hablar', 'correr');
     for (const word of ['nido', 'hablar', 'correr']) held.set(word, deferred());

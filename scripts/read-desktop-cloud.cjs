@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Read FluentFlow's desktop-only Gemini settings for the local web API.
+ * Read FluentFlow's desktop-only Gemini and OmniVoice settings for the local web API.
  *
  * This script must run under Electron: `safeStorage` needs Electron's main
  * process and the OS keychain. The credential is returned only over the
@@ -23,6 +23,8 @@ void app.whenReady().then(() => {
     type: 'fluentflow-cloud-settings',
     apiKey,
     model: cloud.model(),
+    speechServer: cloud.speechServer?.() ?? null,
+    speechServerToken: cloud.speechServerToken?.() ?? null,
   });
   app.quit();
 }).catch((error) => {

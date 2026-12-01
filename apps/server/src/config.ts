@@ -26,6 +26,13 @@ export interface Config {
   geminiModel?: string;
   /** Text-to-speech model id; defaults to the shared core default. */
   geminiSpeechModel?: string;
+  /**
+   * The user's OmniVoice server (tools/omnivoice), for OmniVoice voices on the
+   * web build. It must be reachable from this server, e.g. through a tunnel.
+   */
+  omnivoiceUrl?: string;
+  /** The bearer token that server was started with (`--token`). */
+  omnivoiceToken?: string;
   /** Firebase project id; required in firebase mode. */
   projectId?: string;
   /** Path to a service-account JSON file, or undefined to use ADC. */
@@ -102,6 +109,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     geminiApiKey: env.GEMINI_API_KEY ?? env.GOOGLE_API_KEY ?? undefined,
     geminiModel: env.GEMINI_MODEL ?? undefined,
     geminiSpeechModel: env.GEMINI_SPEECH_MODEL ?? undefined,
+    omnivoiceUrl: env.OMNIVOICE_URL?.trim() || undefined,
+    omnivoiceToken: env.OMNIVOICE_TOKEN?.trim() || undefined,
     projectId,
     credentialsPath,
     serviceAccountJson,

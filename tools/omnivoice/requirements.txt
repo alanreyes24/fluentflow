@@ -1,0 +1,5 @@
+# Install torch with CUDA first (see README.md), then these.
+omnivoice
+soundfile
+fastapi
+uvicorn

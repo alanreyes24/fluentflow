@@ -1,6 +1,16 @@
 import { useMemo, useSyncExternalStore } from 'react';
-import { DEFAULT_SPEECH_VOICE, audioMimeType, isSpeechVoice, type SpeechVoice, type TargetLanguage } from '@fluentflow/core';
-import { fetchSpeech, naturalSpeechReachable } from './ai/desktop';
+import {
+  DEFAULT_SPEECH_VOICE,
+  audioMimeType,
+  isOmniVoiceVoice,
+  isSpeechVoice,
+  type OmniVoiceVoice,
+  type SpeechVoice,
+  type TargetLanguage,
+} from '@fluentflow/core';
+import { fetchSpeech, naturalSpeechReachable, omniVoiceSupported } from './ai/desktop';
+
+export type NaturalVoice = SpeechVoice | OmniVoiceVoice;
 
 /**
  * Read-aloud for study cards.
@@ -194,6 +204,28 @@ export function useCanSpeakWithSystem(language: TargetLanguage | undefined): boo
   return useSpeechVoice(language) !== null;
 }
 
+/**
+ * Whether example sentences get natural clips: only with an OmniVoice voice.
+ * Every example is new text, so with Gemini a clip apiece would be a billed
+ * request from a small daily allowance; OmniVoice runs on the user's own GPU,
+ * so examples are read in the same voice as their card. A deck with its
+ * audio switched off keeps the device's voice: nothing from it is sent out.
+ */
+export function examplesUseNaturalVoice(deckId?: string): boolean {
+  return naturalSpeechAvailable() && isOmniVoiceVoice(naturalVoice()) && (!deckId || deckAudioEnabled(deckId));
+}
+
+/** Read an example sentence: the card's OmniVoice voice where chosen, else the device's. */
+export function speakExample(text: string, language: TargetLanguage, deckId?: string): boolean {
+  return examplesUseNaturalVoice(deckId) ? speak(text, language) : speakWithSystem(text, language);
+}
+
+/** Whether an example sentence can be read aloud at all. */
+export function useCanSpeakExample(language: TargetLanguage | undefined, deckId?: string): boolean {
+  const system = useCanSpeakWithSystem(language);
+  return system || (language !== undefined && examplesUseNaturalVoice(deckId));
+}
+
 export type SpeechFallbackReason = 'daily-limit' | 'error';
 const fallbackListeners = new Set<(reason: SpeechFallbackReason) => void>();
 
@@ -289,12 +321,17 @@ export function setSpeechEngine(engine: SpeechEngine): void {
   writeSetting(ENGINE_KEY, engine);
 }
 
-export function naturalVoice(): SpeechVoice {
+/**
+ * The voice natural clips are made in: a Gemini voice, or an OmniVoice one
+ * (made on the user's GPU server) where the desktop shell can reach it.
+ */
+export function naturalVoice(): NaturalVoice {
   const stored = readSetting(NATURAL_VOICE_KEY);
+  if (isOmniVoiceVoice(stored)) return omniVoiceSupported() ? stored : DEFAULT_SPEECH_VOICE;
   return isSpeechVoice(stored) ? stored : DEFAULT_SPEECH_VOICE;
 }
 
-export function setNaturalVoice(voice: SpeechVoice): void {
+export function setNaturalVoice(voice: NaturalVoice): void {
   writeSetting(NATURAL_VOICE_KEY, voice);
 }
 

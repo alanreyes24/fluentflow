@@ -62,6 +62,10 @@ export interface CloudModelStatus {
   encrypted?: boolean;
   /** Where to get a key, so the settings screen can say. */
   keyUrl?: string;
+  /** The OmniVoice server address, or null; absent on an older shell. */
+  speechServer?: string | null;
+  /** Whether a token for that server is stored (never the token itself). */
+  speechServerToken?: boolean;
 }
 
 /** Both sources, separately: either can be present without the other. */
@@ -69,6 +73,8 @@ export interface LookupSources {
   dictionary: DictionaryStatus;
   /** Absent on a shell built before the hosted path existed. */
   cloud?: CloudModelStatus;
+  /** Whether OmniVoice voices can be made: a server address is set. */
+  omniVoice?: boolean;
 }
 
 /** What the settings screen sends when the user saves a key or a model name. */
@@ -77,6 +83,10 @@ export interface CloudSettingsInput {
   apiKey?: string;
   /** The model id. An empty string restores the default. */
   model?: string;
+  /** The OmniVoice server address. An empty string removes it. */
+  speechServer?: string;
+  /** The token that server asks for. An empty string removes it. */
+  speechServerToken?: string;
 }
 
 /** How much of a lookup to run. */
@@ -361,6 +371,45 @@ export async function uploadDeckRecordings(userId: string): Promise<number> {
 
 export function naturalSpeechReachable(): boolean {
   return Boolean(bridge()?.speech) || webAiAvailable();
+}
+
+/**
+ * Whether OmniVoice voices can be chosen here. The desktop shell calls the
+ * user's GPU server itself; the web build asks the hosted server, which calls
+ * it when OMNIVOICE_URL is set (see {@link omniVoiceStatus}).
+ */
+export function omniVoiceSupported(): boolean {
+  const ai = bridge();
+  return Boolean(ai?.speech && ai.setCloud) || webAiAvailable();
+}
+
+/** Whether the address is set where this build will look for it, and whether it is editable here. */
+export interface OmniVoiceStatus {
+  /** The address, where this build keeps it (the desktop shell); null on the web. */
+  server: string | null;
+  /** Whether a token is stored with it (desktop only). */
+  token: boolean;
+  /** Whether OmniVoice can be reached through this build at all. */
+  connected: boolean;
+  /** True in the desktop app, where the address is a setting here. */
+  editable: boolean;
+}
+
+export async function omniVoiceStatus(): Promise<OmniVoiceStatus> {
+  const ai = bridge();
+  try {
+    if (ai?.setCloud) {
+      const cloud = (await ai.status()).cloud;
+      const server = cloud?.speechServer ?? null;
+      return { server, token: cloud?.speechServerToken === true, connected: Boolean(server), editable: true };
+    }
+    if (webAiAvailable()) {
+      return { server: null, token: false, connected: (await lookupSourcesOnWeb()).omniVoice === true, editable: false };
+    }
+  } catch {
+    // Unknown reads as not connected.
+  }
+  return { server: null, token: false, connected: false, editable: false };
 }
 
 /** One card's read-aloud clip, as audio bytes (WAV, or a deck recording), from the shell or the AI server. */

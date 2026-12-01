@@ -5,8 +5,11 @@ import {
   chatWithGemini,
   DEFAULT_SPEECH_MODEL,
   DEFAULT_SPEECH_VOICE,
+  OMNIVOICE_MODEL,
+  isOmniVoiceVoice,
   isSpeechModel,
   isSpeechVoice,
+  synthesizeOmniVoice,
   audioMimeType,
   recordedSpeechKey,
   speechCacheKey,
@@ -108,6 +111,10 @@ export function createApp({ config, store }: AppDeps): express.Express {
    * to every browser, after restarts and redeploys too. A small in-memory
    * layer in front saves the round trip for a card replayed in one session.
    * When there is no database, clips are still made, just not kept.
+   *
+   * OmniVoice voices (`omnivoice:female`, ...) are made on the user's own GPU
+   * server at OMNIVOICE_URL instead of by Gemini. A clip already stored is
+   * served even while that machine is off.
    */
   const clipKey = (name: string) => createHash('sha256').update(name).digest('hex');
   /**
@@ -130,8 +137,11 @@ export function createApp({ config, store }: AppDeps): express.Express {
       res.status(400).json({ message: 'text and language are required.' });
       return;
     }
-    const speechModel = isSpeechModel(model) ? model : (config.geminiSpeechModel ?? DEFAULT_SPEECH_MODEL);
-    const speechVoice = isSpeechVoice(voice) ? voice : DEFAULT_SPEECH_VOICE;
+    const omniVoice = isOmniVoiceVoice(voice);
+    const speechModel = omniVoice
+      ? OMNIVOICE_MODEL
+      : isSpeechModel(model) ? model : (config.geminiSpeechModel ?? DEFAULT_SPEECH_MODEL);
+    const speechVoice = omniVoice || isSpeechVoice(voice) ? voice : DEFAULT_SPEECH_VOICE;
     const key = createHash('sha256')
       .update(speechCacheKey(text, language, speechVoice, speechModel))
       .digest('hex');
@@ -152,11 +162,22 @@ export function createApp({ config, store }: AppDeps): express.Express {
       }
       let audio = speechCache.get(key) ?? (await lookup(key));
       if (!audio) {
-        const clip = await synthesizeSpeech(
-          { apiKey: config.geminiApiKey ?? '', model: speechModel, voice: speechVoice },
-          text,
-          language,
-        );
+        if (omniVoice && !config.omnivoiceUrl) {
+          res.status(503).json({ message: 'OmniVoice is not connected to the FluentFlow server. Set OMNIVOICE_URL.' });
+          return;
+        }
+        const clip = omniVoice
+          ? await synthesizeOmniVoice(
+              { endpoint: config.omnivoiceUrl!, token: config.omnivoiceToken },
+              text,
+              language,
+              voice,
+            )
+          : await synthesizeSpeech(
+              { apiKey: config.geminiApiKey ?? '', model: speechModel, voice: speechVoice },
+              text,
+              language,
+            );
         audio = clip.audio;
         await store.putSpeechClip(key, audio).catch((error: unknown) => {
           if (!(error instanceof StoreUnavailableError)) console.warn('[fluentflow] speech clip not stored', error);
@@ -166,8 +187,10 @@ export function createApp({ config, store }: AppDeps): express.Express {
       res.type(audioMimeType(audio)).send(Buffer.from(audio));
     } catch (error) {
       const status = (error as { status?: number }).status;
-      if (status && status >= 400 && status < 500) {
-        res.status(status).json({ message: (error as Error).message });
+      // OmniVoice's own failures (machine off, clip refused) are the user's to
+      // see, not server errors: the page falls back to the device's voice.
+      if (status && status >= 400 && (status < 500 || (omniVoice && status < 600))) {
+        res.status(status === 401 && omniVoice ? 502 : status).json({ message: (error as Error).message });
         return;
       }
       next(error);

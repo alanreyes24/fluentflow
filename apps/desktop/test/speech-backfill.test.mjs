@@ -18,11 +18,13 @@ const userData = mkdtempSync(join(tmpdir(), 'fluentflow-speech-'));
 after(() => rmSync(userData, { recursive: true, force: true }));
 
 let apiKey = 'test-key';
+let speechServer = 'http://gpu-box:8765';
+let speechServerToken = null;
 const originalLoad = Module._load;
 Module._load = function load(request, parent, isMain) {
   if (request === 'electron') return { app: { getPath: () => userData } };
   if (request === './cloud' && parent?.filename?.endsWith('ai.js')) {
-    return { apiKey: () => apiKey, model: () => undefined, status: () => ({}) };
+    return { apiKey: () => apiKey, speechServer: () => speechServer, speechServerToken: () => speechServerToken, model: () => undefined, status: () => ({}) };
   }
   if (request === './dictionary' && parent?.filename?.endsWith('ai.js')) return { status: () => ({}) };
   return originalLoad.call(this, request, parent, isMain);
@@ -31,10 +33,50 @@ const ai = createRequire(import.meta.url)('../ai.js');
 
 const calls = [];
 let respond = () => wavResponse();
+/** Requests to the OmniVoice server, and how many were open at once. */
+const omniCalls = [];
+let omniOpen = 0;
+let omniMostOpen = 0;
+/** Responses wait until this many requests are open (or 500 ms pass), like a GPU batch filling up. */
+let omniBatch = 1;
+let respondOmni = () => new Response(Buffer.from(wavBytes()), { headers: { 'content-type': 'audio/wav' } });
 globalThis.fetch = async (url, init) => {
+  if (String(url).endsWith('/speech')) {
+    omniCalls.push({ url, authorization: init.headers?.authorization, ...JSON.parse(init.body) });
+    omniOpen++;
+    omniMostOpen = Math.max(omniMostOpen, omniOpen);
+    try {
+      // Stay open until a batch has gathered, as the GPU server does.
+      const opened = Date.now();
+      while (omniOpen < omniBatch && Date.now() - opened < 500) await new Promise((resolve) => setTimeout(resolve, 1));
+      return await respondOmni();
+    } finally {
+      omniOpen--;
+    }
+  }
   calls.push(JSON.parse(init.body).contents[0].parts[0].text);
   return respond();
 };
+
+/** A short, valid WAV, as the OmniVoice server sends. */
+function wavBytes() {
+  const pcm = new Uint8Array(4800);
+  const wav = new Uint8Array(44 + pcm.length);
+  const view = new DataView(wav.buffer);
+  wav.set(Buffer.from('RIFF'), 0);
+  view.setUint32(4, 36 + pcm.length, true);
+  wav.set(Buffer.from('WAVEfmt '), 8);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, 24000, true);
+  view.setUint32(28, 48000, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  wav.set(Buffer.from('data'), 36);
+  view.setUint32(40, pcm.length, true);
+  return wav;
+}
 
 function wavResponse() {
   const pcm = Buffer.from([1, 0, 2, 0]).toString('base64');
@@ -74,6 +116,13 @@ beforeEach(() => {
   calls.length = 0;
   respond = () => wavResponse();
   apiKey = 'test-key';
+  speechServer = 'http://gpu-box:8765';
+  speechServerToken = null;
+  omniCalls.length = 0;
+  omniOpen = 0;
+  omniMostOpen = 0;
+  omniBatch = 1;
+  respondOmni = () => new Response(Buffer.from(wavBytes()), { headers: { 'content-type': 'audio/wav' } });
   rmSync(join(userData, 'speech-cache'), { recursive: true, force: true });
 });
 
@@ -195,4 +244,63 @@ test('deck recordings are listed for upload once per account', async () => {
 
   // Another account on the same computer still has both to send.
   assert.equal((await ai.pendingRecordings('user-b', 50)).length, 2);
+});
+
+test('an OmniVoice voice is made on the GPU server, a full batch at a time, and Gemini is not asked', async () => {
+  const items = Array.from({ length: 40 }, (_, i) => ({ text: `kartica ${i}`, language: i % 2 ? 'es' : 'bs' }));
+  omniBatch = 16;
+  const status = await run(items, 'omnivoice:female');
+
+  assert.equal(status.ready, 40);
+  assert.equal(status.failed, 0);
+  assert.equal(calls.length, 0, 'no Gemini requests');
+  assert.equal(omniCalls.length, 40);
+  // Cards reach the server in whatever order their cache checks finish.
+  const first = omniCalls.find((call) => call.text === 'kartica 0');
+  assert.equal(first.url, 'http://gpu-box:8765/speech');
+  assert.deepEqual({ language: first.language, voice: first.voice }, { language: 'bs', voice: 'female' });
+  assert.equal(omniMostOpen, 16, 'keeps one batch of 16 in flight');
+});
+
+test('Gemini and OmniVoice clips of the same card are cached apart', async () => {
+  await run([{ text: 'Baš ti hvala.', language: 'bs' }], 'Aoede');
+  const status = await run([{ text: 'Baš ti hvala.', language: 'bs' }], 'omnivoice:male');
+  assert.equal(status.ready, 1);
+  assert.equal(omniCalls.length, 1, 'the Gemini clip does not stand in for the OmniVoice one');
+  assert.equal(readdirSync(join(userData, 'speech-cache')).length, 2);
+});
+
+test('an OmniVoice server that is off stops the run instead of failing every card', async () => {
+  respondOmni = () => {
+    throw new TypeError('fetch failed');
+  };
+  const items = Array.from({ length: 100 }, (_, i) => ({ text: `rečenica ${i}.`, language: 'bs' }));
+
+  const status = await run(items, 'omnivoice:female');
+  assert.equal(status.ready, 0);
+  assert.match(status.error, /Can't reach the OmniVoice server at http:\/\/gpu-box:8765/);
+  assert.ok(omniCalls.length <= 16, `stopped after the first batch, made ${omniCalls.length} calls`);
+});
+
+test('without an OmniVoice server address nothing is attempted, even with a Gemini key', async () => {
+  speechServer = null;
+  const status = await ai.prepareSpeech([{ text: 'Da.', language: 'bs' }], 'omnivoice:female', () => undefined);
+  assert.match(status.error, /OmniVoice server address/);
+  assert.equal(omniCalls.length + calls.length, 0);
+});
+
+test("a deck's own recording still comes first with an OmniVoice voice", async () => {
+  const mp3 = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 8, 8]);
+  await ai.saveRecordings([{ text: 'Es lo que es.', language: 'es', audio: mp3 }]);
+
+  const status = await run([{ text: 'Es lo que es.', language: 'es' }, { text: 'tramposo', language: 'es' }], 'omnivoice:female');
+  assert.equal(status.ready, 2);
+  assert.deepEqual(omniCalls.map((call) => call.text), ['tramposo'], 'the recorded card is not sent to the GPU');
+  assert.deepEqual([...(await ai.speech({ text: 'Es lo que es.', language: 'es', voice: 'omnivoice:female' }))], [...mp3]);
+});
+
+test('a saved server token goes with every OmniVoice request', async () => {
+  speechServerToken = 'meshnet-secret';
+  await run([{ text: 'Da.', language: 'bs' }], 'omnivoice:male');
+  assert.equal(omniCalls[0].authorization, 'Bearer meshnet-secret');
 });

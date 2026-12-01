@@ -36,15 +36,24 @@ void main().catch((error) => {
 
 async function main() {
   const apiEnvironment = { ...process.env };
-  if (!apiEnvironment.GEMINI_API_KEY && !apiEnvironment.GOOGLE_API_KEY) {
-    const desktopCloud = await readDesktopCloudSettings();
-    if (desktopCloud?.apiKey) {
-      apiEnvironment.GEMINI_API_KEY = desktopCloud.apiKey;
-      if (!apiEnvironment.GEMINI_MODEL && desktopCloud.model) {
-        apiEnvironment.GEMINI_MODEL = desktopCloud.model;
-      }
-      console.log('[fluentflow] Gemini: using the encrypted desktop setting for the local API.');
+  const needsGemini = !apiEnvironment.GEMINI_API_KEY && !apiEnvironment.GOOGLE_API_KEY;
+  const needsOmniVoice = !apiEnvironment.OMNIVOICE_URL;
+  const desktopCloud = needsGemini || needsOmniVoice ? await readDesktopCloudSettings() : null;
+  if (needsGemini && desktopCloud?.apiKey) {
+    apiEnvironment.GEMINI_API_KEY = desktopCloud.apiKey;
+    if (!apiEnvironment.GEMINI_MODEL && desktopCloud.model) {
+      apiEnvironment.GEMINI_MODEL = desktopCloud.model;
     }
+    console.log('[fluentflow] Gemini: using the encrypted desktop setting for the local API.');
+  }
+  // The OmniVoice server the desktop app uses, so the local web build reads
+  // cards in the same voice. The hosted server needs OMNIVOICE_URL set instead.
+  if (needsOmniVoice && desktopCloud?.speechServer) {
+    apiEnvironment.OMNIVOICE_URL = desktopCloud.speechServer;
+    if (!apiEnvironment.OMNIVOICE_TOKEN && desktopCloud.speechServerToken) {
+      apiEnvironment.OMNIVOICE_TOKEN = desktopCloud.speechServerToken;
+    }
+    console.log('[fluentflow] OmniVoice: using the desktop app\'s server for the local API.');
   }
 
   const webEnvironment = { ...apiEnvironment };
@@ -52,6 +61,7 @@ async function main() {
   // makes it impossible for a future bundler change to ship it to the browser.
   delete webEnvironment.GEMINI_API_KEY;
   delete webEnvironment.GOOGLE_API_KEY;
+  delete webEnvironment.OMNIVOICE_TOKEN;
 
   const api = start('server', [
     'run',
@@ -125,7 +135,12 @@ async function readDesktopCloudSettings() {
 
     helper.on('message', (message) => {
       if (message?.type === 'fluentflow-cloud-settings') {
-        finish({ apiKey: message.apiKey, model: message.model });
+        finish({
+          apiKey: message.apiKey,
+          model: message.model,
+          speechServer: message.speechServer,
+          speechServerToken: message.speechServerToken,
+        });
       } else if (message?.type === 'fluentflow-cloud-settings-error') {
         console.warn(`[fluentflow] desktop Gemini setting unavailable: ${message.message}`);
         finish(null);

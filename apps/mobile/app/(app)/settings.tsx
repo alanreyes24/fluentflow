@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { Linking, ScrollView, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import {
+  DEFAULT_OMNIVOICE_VOICE,
+  DEFAULT_SPEECH_VOICE,
   LANGUAGE_NAMES,
   MIN_OPTIMIZE_REVIEWS,
   SPEECH_VOICES,
   SUPPORTED_LANGUAGES,
+  isOmniVoiceVoice,
   type LanguageCode,
-  type SpeechVoice,
 } from '@fluentflow/core';
 import type { FsrsOptimizeOutcome } from '../../src/state/fsrs-optimize';
 import { useI18n } from '../../src/i18n';
@@ -46,9 +48,15 @@ import {
   speechEngine,
   speechSupported,
   useSpeechVoice,
+  type NaturalVoice,
   type SpeechEngine,
 } from '../../src/speech';
-import { naturalSpeechReachable } from '../../src/ai/desktop';
+import {
+  naturalSpeechReachable,
+  omniVoiceStatus,
+  omniVoiceSupported,
+  type OmniVoiceStatus,
+} from '../../src/ai/desktop';
 import { requestSpeechBackfill, useSpeechBackfillStatus } from '../../src/state/speech-backfill';
 
 /**
@@ -451,11 +459,56 @@ function ReadAloudSection() {
   const theme = useTheme();
   const [auto, setAuto] = useState(autoReadEnabled);
   const [engine, setEngine] = useState<SpeechEngine>(speechEngine);
-  const [voice, setVoice] = useState<SpeechVoice>(naturalVoice);
+  const [voice, setVoice] = useState<NaturalVoice>(naturalVoice);
   const bosnian = useSpeechVoice('bs');
   const spanish = useSpeechVoice('es');
   const natural = naturalSpeechReachable() && engine === 'natural';
   const backfill = useSpeechBackfillStatus();
+  const local = isOmniVoiceVoice(voice);
+
+  // Where OmniVoice is reached. In the desktop app the address (and a token,
+  // once the server is on the internet) are settings here; `server` is the
+  // field and `omni.server` what is saved. The web build reaches it through the
+  // hosted server, so there it is only a status line.
+  const [omni, setOmni] = useState<OmniVoiceStatus | null>(null);
+  const [server, setServer] = useState('');
+  const [token, setToken] = useState('');
+  const [serverBusy, setServerBusy] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!omniVoiceSupported()) return;
+    void omniVoiceStatus().then((status) => {
+      setOmni(status);
+      setServer(status.server ?? '');
+    });
+  }, []);
+
+  const chooseVoice = (value: NaturalVoice) => {
+    setNaturalVoice(value);
+    setVoice(value);
+    requestSpeechBackfill();
+  };
+
+  const saveServer = async () => {
+    setServerBusy(true);
+    setServerError(null);
+    try {
+      await saveCloudSettings({
+        speechServer: server.trim(),
+        // Only sent when typed: the field never shows the stored token.
+        ...(token.trim() ? { speechServerToken: token.trim() } : {}),
+      });
+      const status = await omniVoiceStatus();
+      setOmni(status);
+      setServer(status.server ?? '');
+      setToken('');
+      requestSpeechBackfill();
+    } catch (failure) {
+      setServerError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setServerBusy(false);
+    }
+  };
 
   return (
     <Section title={t('readAloudSection')}>
@@ -478,18 +531,75 @@ function ReadAloudSection() {
       ) : null}
       {natural ? (
         <>
-          <SegmentedControl
-            options={SPEECH_VOICES.map((name) => ({ value: name, label: name }))}
+          {omniVoiceSupported() ? (
+            <SegmentedControl
+              options={[
+                { value: 'gemini', label: t('readAloudSourceGemini') },
+                { value: 'omnivoice', label: t('readAloudSourceOmniVoice') },
+              ]}
+              value={local ? 'omnivoice' : 'gemini'}
+              onChange={(value) => chooseVoice(value === 'omnivoice' ? DEFAULT_OMNIVOICE_VOICE : DEFAULT_SPEECH_VOICE)}
+            />
+          ) : null}
+          <SegmentedControl<NaturalVoice>
+            options={
+              local
+                ? [
+                    { value: 'omnivoice:female', label: t('readAloudFemale') },
+                    { value: 'omnivoice:male', label: t('readAloudMale') },
+                  ]
+                : SPEECH_VOICES.map((name) => ({ value: name, label: name }))
+            }
             value={voice}
-            onChange={(value) => {
-              setNaturalVoice(value);
-              setVoice(value);
-              requestSpeechBackfill();
-            }}
+            onChange={chooseVoice}
           />
           <Label variant="caption" tone="faint">
-            {t('readAloudNaturalHint')} {t('readAloudVoiceCost')}
+            {local ? t('readAloudOmniVoiceHint') : t('readAloudNaturalHint')} {t('readAloudVoiceCost')}
           </Label>
+          {local && omni?.editable ? (
+            <>
+              <Spacer size={theme.spacing.xs} />
+              <Field
+                label={t('readAloudServerLabel')}
+                hint={omni.server ? t('readAloudServerHint') : t('readAloudServerMissing')}
+                error={serverError}
+                value={server}
+                onChangeText={setServer}
+                placeholder={t('readAloudServerPlaceholder')}
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                keyboardType="url"
+                returnKeyType="done"
+                onSubmitEditing={() => void saveServer()}
+              />
+              <Field
+                label={t('readAloudTokenLabel')}
+                hint={omni.token ? t('readAloudTokenSaved') : t('readAloudTokenHint')}
+                value={token}
+                onChangeText={setToken}
+                placeholder={t('readAloudTokenPlaceholder')}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                returnKeyType="done"
+                onSubmitEditing={() => void saveServer()}
+              />
+              <Button
+                label={t('readAloudServerSave')}
+                variant="secondary"
+                onPress={() => void saveServer()}
+                disabled={server.trim() === (omni.server ?? '') && !token.trim()}
+                loading={serverBusy}
+              />
+            </>
+          ) : null}
+          {local && omni && !omni.editable ? (
+            <Label variant="caption" tone={omni.connected ? 'muted' : 'danger'}>
+              {omni.connected ? t('readAloudServerWebConnected') : t('readAloudServerWebMissing')}
+            </Label>
+          ) : null}
           {backfill && backfill.total > 0 ? (
             <Label variant="caption" tone={backfill.error && !backfill.running ? 'danger' : 'muted'}>
               {backfill.resumesAt

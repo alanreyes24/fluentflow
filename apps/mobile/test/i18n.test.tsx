@@ -39,6 +39,7 @@ describe('language packs', () => {
       'intervalDays',
       'desktopShell',
       'desktopRuntime',
+      'readAloudSourceGemini',
     ]);
     const untranslated = keys.filter((key) => !shared.has(key) && pack[key] === en[key]);
     expect(untranslated).toEqual([]);

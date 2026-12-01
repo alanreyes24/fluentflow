@@ -32,6 +32,8 @@ export interface AiStatus {
     keyUrl: string;
   };
   dictionary: DictionaryStatus;
+  /** Whether OmniVoice voices can be made here: OMNIVOICE_URL is set. */
+  omniVoice: boolean;
 }
 
 export interface AiRequest {
@@ -58,6 +60,7 @@ export function aiStatus({ config }: AiRequest): AiStatus {
       keyUrl: KEY_URL,
     },
     dictionary: dictionaryStatus(),
+    omniVoice: Boolean(config.omnivoiceUrl),
   };
 }
 

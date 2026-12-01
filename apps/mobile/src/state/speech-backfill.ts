@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { isCardDue, type Card } from '@fluentflow/core';
+import { isCardDue, isOmniVoiceVoice, type Card, type TargetLanguage } from '@fluentflow/core';
 import { useApp } from './app';
 import {
   onSpeechBackfillProgress,
@@ -25,7 +25,8 @@ import { deckAudioEnabled, naturalVoice, speechEngine } from '../speech';
  *
  * Gemini caps speech requests per day (100 on the first paid tier), so the
  * order matters: what will be studied soonest goes first. See
- * {@link prioritizeForSpeech}.
+ * {@link prioritizeForSpeech}. With an OmniVoice voice (the user's own GPU,
+ * no cap) every example sentence is voiced too; see {@link speechItemsFor}.
  */
 
 /** Long enough that a burst of edits, or an import and its sync, ask once. */
@@ -73,6 +74,30 @@ export function prioritizeForSpeech(cards: readonly Card[], now: Date = new Date
   return [...due, ...fresh, ...upcoming, ...suspended];
 }
 
+/**
+ * What the background run should voice, in order: every card's front, most
+ * urgent first (see {@link prioritizeForSpeech}); then, with an OmniVoice
+ * voice, every example sentence the cards carry, in the same order. Gemini
+ * voices skip examples: they would spend a capped daily allowance on text
+ * that is read once.
+ */
+export function speechItemsFor(
+  cards: readonly Card[],
+  voice: string,
+  now: Date = new Date(),
+): { text: string; language: TargetLanguage }[] {
+  const ordered = prioritizeForSpeech(cards, now);
+  const items = ordered.map((card) => ({ text: card.front, language: card.language }));
+  if (isOmniVoiceVoice(voice)) {
+    for (const card of ordered) {
+      for (const example of card.examples ?? []) {
+        if (example.trim()) items.push({ text: example, language: card.language });
+      }
+    }
+  }
+  return items;
+}
+
 /** Ask for a fresh pass now, e.g. after the voice changes. */
 export function requestSpeechBackfill(): void {
   for (const kick of kicks) kick();
@@ -98,11 +123,8 @@ export function useSpeechBackfill(): void {
         try {
           const cards = await repository.listAllCards(user.id);
           const wanted = cards.filter((card) => deckAudioEnabled(card.deckId));
-          const items = prioritizeForSpeech(wanted).map((card) => ({
-            text: card.front,
-            language: card.language,
-          }));
-          await prepareSpeechForCards(items, naturalVoice());
+          const voice = naturalVoice();
+          await prepareSpeechForCards(speechItemsFor(wanted, voice), voice);
         } catch (error) {
           console.warn('[fluentflow] card audio backfill could not start:', error);
         }
