@@ -10,8 +10,6 @@ clip as one card alone takes in total, so batching is most of the speed.
 Every clip is checked before it is sent back. OmniVoice now and then returns
 silence or nothing at all for a single word, so a clip that is too short or too
 quiet is made again, up to three times, before the card is reported as failed.
-A clip that passes is trimmed to a short pause at each end: OmniVoice copies
-the silence around its reference recording, up to 0.7 s before the first word.
 
 The model is loaded on the first request and let go after a spell with no
 requests, so the GPU is free for other work (Ollama, games) in between.
@@ -42,14 +40,6 @@ from pydantic import BaseModel
 SAMPLE_RATE = 24_000
 MAX_CHARACTERS = 600
 MAX_ATTEMPTS = 3
-
-# Trimming: a 10 ms stretch counts as speech when it is within EDGE_DB of the
-# clip's loudest, which keeps quiet consonants and the fade of the last word.
-FRAME_S = 0.010
-EDGE_DB = -35.0
-KEEP_LEAD_S = 0.10
-KEEP_TRAIL_S = 0.15
-FADE_S = 0.005
 
 # FluentFlow's deck languages, as OmniVoice language codes. OmniVoice has about
 # 700 hours of Bosnian against 2,800 of Croatian, and Bosnian text read in
@@ -191,7 +181,7 @@ class Engine:
                 if problem is None:
                     self.made += 1
                     if not job.future.done():
-                        job.future.set_result(to_wav(trim_silence(audio)))
+                        job.future.set_result(to_wav(audio))
                 elif job.attempts < MAX_ATTEMPTS:
                     retry += 1
                     self.queue.put_nowait(job)
@@ -209,28 +199,6 @@ class Engine:
 
 class ClipRejected(Exception):
     pass
-
-
-def trim_silence(audio: np.ndarray) -> np.ndarray:
-    """The clip with no more than a short pause before the first word and after the last."""
-    hop = int(SAMPLE_RATE * FRAME_S)
-    frames = len(audio) // hop
-    if frames == 0:
-        return audio
-    rms = np.sqrt(np.mean(np.square(audio[: frames * hop].astype(np.float64).reshape(frames, hop)), axis=1))
-    peak = float(rms.max())
-    if not np.isfinite(peak) or peak <= 0:
-        return audio
-    speech = np.flatnonzero(rms > peak * 10 ** (EDGE_DB / 20))
-    start = max(0, int(speech[0]) * hop - int(KEEP_LEAD_S * SAMPLE_RATE))
-    end = min(len(audio), (int(speech[-1]) + 1) * hop + int(KEEP_TRAIL_S * SAMPLE_RATE))
-    trimmed = np.array(audio[start:end], dtype=np.float32)
-    fade = min(int(FADE_S * SAMPLE_RATE), len(trimmed) // 2)
-    if fade and start > 0:
-        trimmed[:fade] *= np.linspace(0.0, 1.0, fade, dtype=np.float32)
-    if fade and end < len(audio):
-        trimmed[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
-    return trimmed
 
 
 def to_wav(audio: np.ndarray) -> bytes:
