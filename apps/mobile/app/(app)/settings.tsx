@@ -608,6 +608,12 @@ function ReadAloudSection() {
                     total: String(backfill.total),
                     time: new Date(backfill.resumesAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
                   })
+                : backfill.error && backfill.waiting
+                ? t('readAloudProgressWaiting', {
+                    ready: String(backfill.ready),
+                    total: String(backfill.total),
+                    error: backfill.error,
+                  })
                 : backfill.error && !backfill.running
                 ? t('readAloudProgressError', { error: backfill.error })
                 : backfill.ready >= backfill.total

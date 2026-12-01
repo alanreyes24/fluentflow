@@ -352,6 +352,9 @@ async function speech({ text, language, voice }) {
 const SPEECH_MAX_CONCURRENCY = 4;
 const OMNIVOICE_CONCURRENCY = 16;
 const SPEECH_RETRY_LIMIT = 6;
+/** First and longest wait before asking an OmniVoice server that did not answer again. */
+const SERVER_WAIT_MS = 15_000;
+const SERVER_WAIT_MAX_MS = 5 * 60_000;
 
 function maxConcurrency(core, voice) {
   return core.isOmniVoiceVoice(voice) ? OMNIVOICE_CONCURRENCY : SPEECH_MAX_CONCURRENCY;
@@ -361,6 +364,12 @@ const backfill = {
   queued: new Set(),
   running: 0,
   concurrency: SPEECH_MAX_CONCURRENCY,
+  /** The most clips at once for this voice; the run comes back up to it after a slow spell. */
+  maxConcurrency: SPEECH_MAX_CONCURRENCY,
+  /** Waits in a row for an OmniVoice server that timed out or could not be reached. */
+  serverWaits: 0,
+  /** Set while waiting to ask that server again. */
+  serverWaitUntil: 0,
   total: 0,
   ready: 0,
   failed: 0,
@@ -381,6 +390,7 @@ function backfillStatus() {
     remaining: backfill.queue.length + backfill.running,
     running: backfill.running > 0 || backfill.queue.length > 0,
     error: backfill.error,
+    waiting: backfill.serverWaitUntil > Date.now(),
     resumesAt: backfill.resumesAt && backfill.resumesAt > Date.now() ? new Date(backfill.resumesAt).toISOString() : null,
   };
 }
@@ -434,7 +444,10 @@ async function prepareSpeech(items, voice, onProgress) {
   // Replace the to-do list. Clips already being made finish on their own.
   backfill.queue = missing.filter((item) => !speechInFlight.has(item.name));
   backfill.queued = new Set(backfill.queue.map((item) => item.name));
-  backfill.concurrency = paused && !local ? 1 : maxConcurrency(core, voice);
+  backfill.maxConcurrency = maxConcurrency(core, voice);
+  backfill.concurrency = paused && !local ? 1 : backfill.maxConcurrency;
+  backfill.serverWaits = 0;
+  backfill.serverWaitUntil = 0;
   reportBackfill();
   pumpBackfill();
   return backfillStatus();
@@ -459,6 +472,13 @@ async function makeClip(item, attempt = 0) {
   try {
     await speech({ text: item.text, language: item.language, voice: backfill.voice });
     backfill.ready++;
+    if (backfill.serverWaits > 0) {
+      backfill.serverWaits = 0;
+      backfill.serverWaitUntil = 0;
+      backfill.error = null;
+    }
+    // Back up to full speed one clip at a time once the server keeps up again.
+    if (backfill.concurrency < backfill.maxConcurrency && !backfill.resumesAt) backfill.concurrency++;
     if (backfill.resumesAt && Date.now() >= backfill.resumesAt) {
       backfill.resumesAt = null;
       backfill.error = null;
@@ -483,7 +503,25 @@ async function makeClip(item, attempt = 0) {
       backfill.error = error.message;
       return;
     }
-    if (status === 401 || status === 403 || error?.name === 'OmniVoiceUnreachableError') {
+    if (error?.name === 'OmniVoiceUnreachableError') {
+      // The GPU machine is asleep, offline, or too busy to answer in time
+      // (another program holding its memory). Wait and ask again, longer each
+      // time, instead of ending the run: an ended run stays ended until the
+      // next launch, edit or sync. Fewer clips at once make smaller batches,
+      // which finish in time on a shared GPU. Every card already waiting
+      // waits too, so a machine that is off gets one probe per wait.
+      if (Date.now() >= backfill.serverWaitUntil) {
+        const wait = Math.min(SERVER_WAIT_MAX_MS, SERVER_WAIT_MS * 2 ** backfill.serverWaits);
+        backfill.serverWaits++;
+        backfill.serverWaitUntil = Date.now() + wait;
+        backfill.pausedUntil = Math.max(backfill.pausedUntil, backfill.serverWaitUntil);
+        backfill.concurrency = Math.max(1, Math.floor(backfill.concurrency / 2));
+      }
+      backfill.error = error.message;
+      backfill.queue.unshift(item);
+      return;
+    }
+    if (status === 401 || status === 403) {
       backfill.stopped = true;
       backfill.error = error.message;
       backfill.queue = [];

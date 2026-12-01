@@ -319,6 +319,8 @@ export interface SpeechBackfillStatus {
   error: string | null;
   /** Set while Gemini's daily request cap is used up: when the run resumes. */
   resumesAt?: string | null;
+  /** Waiting to ask an OmniVoice server that timed out or could not be reached again. */
+  waiting?: boolean;
 }
 
 /** Whether this shell can make audio for a whole collection in the background. */

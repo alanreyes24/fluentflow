@@ -33,7 +33,7 @@ import numpy as np
 import soundfile as sf
 import torch
 import uvicorn
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
@@ -230,7 +230,9 @@ def make_app(engine: Engine, token: str | None = None) -> FastAPI:
         }
 
     @app.post("/speech")
-    async def speech(request: SpeechRequest, authorization: str | None = Header(default=None)) -> Response:
+    async def speech(
+        request: SpeechRequest, http: Request, authorization: str | None = Header(default=None)
+    ) -> Response:
         if token and not hmac.compare_digest((authorization or "").encode(), f"Bearer {token}".encode()):
             return JSONResponse({"error": "The OmniVoice server refused the token."}, status_code=401)
         text = request.text.strip()
@@ -249,8 +251,24 @@ def make_app(engine: Engine, token: str | None = None) -> FastAPI:
         engine.last_used = time.monotonic()
         future = asyncio.get_running_loop().create_future()
         engine.queue.put_nowait(Job(text, request.language, request.voice, future))
+
+        # A client that times out hangs up, but the request handler keeps
+        # waiting; without this its clip would still be made, for no one, and
+        # every live request queued behind it would wait longer and time out too.
+        async def hung_up() -> None:
+            while not await http.is_disconnected():
+                await asyncio.sleep(1)
+
+        watcher = asyncio.create_task(hung_up())
         try:
-            wav = await future
+            await asyncio.wait({future, watcher}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            watcher.cancel()
+        if not future.done():
+            future.cancel()  # run() skips it
+            return Response(status_code=499)
+        try:
+            wav = future.result()
         except ClipRejected as error:
             return JSONResponse({"error": str(error)}, status_code=422)
         except Exception as error:  # noqa: BLE001

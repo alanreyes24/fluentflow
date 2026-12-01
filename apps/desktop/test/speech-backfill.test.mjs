@@ -8,7 +8,8 @@ import test, { after, beforeEach } from 'node:test';
 /**
  * The shell's background audio run, which spends the user's Gemini credit on
  * its own: it must skip clips already on disk, make each distinct clip once,
- * slow down rather than give up on a rate limit, and stop on a refused key.
+ * slow down rather than give up on a rate limit or a busy GPU server, and stop
+ * on a refused key.
  *
  * Electron and the keychain-backed key store are stubbed; the Gemini API is a
  * fake `fetch`. Everything else, the vendored core included, is real.
@@ -270,16 +271,43 @@ test('Gemini and OmniVoice clips of the same card are cached apart', async () =>
   assert.equal(readdirSync(join(userData, 'speech-cache')).length, 2);
 });
 
-test('an OmniVoice server that is off stops the run instead of failing every card', async () => {
+test('an OmniVoice server that is off or too busy is waited for, then the run carries on', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  let down = true;
   respondOmni = () => {
-    throw new TypeError('fetch failed');
+    if (down) throw new TypeError('fetch failed');
+    return new Response(Buffer.from(wavBytes()), { headers: { 'content-type': 'audio/wav' } });
   };
   const items = Array.from({ length: 100 }, (_, i) => ({ text: `rečenica ${i}.`, language: 'bs' }));
 
-  const status = await run(items, 'omnivoice:female');
-  assert.equal(status.ready, 0);
-  assert.match(status.error, /Can't reach the OmniVoice server at http:\/\/gpu-box:8765/);
-  assert.ok(omniCalls.length <= 16, `stopped after the first batch, made ${omniCalls.length} calls`);
+  const seen = [];
+  let status = null;
+  void ai.prepareSpeech(items, 'omnivoice:female', (value) => {
+    seen.push(value);
+    if (!value.running) status = value;
+  });
+
+  // The first batch fails and the run waits rather than ending or marking cards failed.
+  await until(t, () => seen.some((value) => value.waiting));
+  const waiting = seen.find((value) => value.waiting);
+  assert.equal(waiting.running, true);
+  assert.equal(waiting.failed, 0);
+  assert.match(waiting.error, /Can't reach the OmniVoice server at http:\/\/gpu-box:8765/);
+  const firstWave = omniCalls.length;
+  assert.ok(firstWave <= 16, `one batch, then a wait: made ${firstWave} calls`);
+
+  // After the wait it asks again, with fewer at once.
+  await until(t, () => omniCalls.length > firstWave, 1_000);
+  await until(t, () => seen.at(-1).waiting, 100);
+  assert.ok(omniCalls.length - firstWave <= 8, `the second try is smaller: ${omniCalls.length - firstWave} calls`);
+
+  // Once the server is back, every card is made and the message clears.
+  down = false;
+  await until(t, () => status !== null, 1_000);
+  assert.equal(status.ready, 100);
+  assert.equal(status.failed, 0);
+  assert.equal(status.error, null);
+  assert.equal(status.waiting, false);
 });
 
 test('without an OmniVoice server address nothing is attempted, even with a Gemini key', async () => {
