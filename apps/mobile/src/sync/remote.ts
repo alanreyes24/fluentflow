@@ -81,28 +81,77 @@ export async function syncBaseUrl(): Promise<string | null> {
  */
 export const PUSH_BATCH = 1000;
 
-export function createSyncRemote(baseUrl: string): SyncRemote {
-  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const token = await authApi()?.idToken();
-    if (!token) throw new Error('Sign in to sync.');
-    const response = await fetch(`${baseUrl}${path}`, {
-      ...init,
-      headers: {
-        authorization: `Bearer ${token}`,
-        ...(init.body ? { 'content-type': 'application/json' } : {}),
-        ...(init.headers ?? {}),
-      },
-    });
-    if (response.ok) return (await response.json()) as T;
+/**
+ * How long one request may take, answer and body included.
+ *
+ * The engine runs one cycle at a time, so a request that never settles stops
+ * every later sync on this device until the app restarts. That happens: a
+ * connection open when the Mac goes to sleep can come back dead without ever
+ * erroring. Generous, because a first pull or a large push is megabytes.
+ */
+export const REQUEST_TIMEOUT_MS = 60_000;
 
-    const body = (await response.json().catch(() => null)) as
-      | { error?: string; message?: string; epoch?: string | null }
-      | null;
-    if (response.status === 409 && body?.error === 'epoch_mismatch') {
-      throw new EpochMismatchError(body.epoch ?? null);
+export class SyncTimeoutError extends Error {
+  constructor(path: string) {
+    super(`The sync server timed out on ${path.split('?')[0]}.`);
+    this.name = 'SyncTimeoutError';
+  }
+}
+
+export function createSyncRemote(
+  baseUrl: string,
+  options: { timeoutMs?: number; fetch?: typeof fetch; idToken?: () => Promise<string | null | undefined> } = {},
+): SyncRemote {
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const send = options.fetch ?? ((input, init) => fetch(input, init));
+  const idToken = options.idToken ?? (async () => authApi()?.idToken());
+
+  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const controller = new AbortController();
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        reject(new SyncTimeoutError(path));
+      }, timeoutMs);
+    });
+
+    const attempt = async (): Promise<T> => {
+      const token = await idToken();
+      if (!token) throw new Error('Sign in to sync.');
+      const response = await send(`${baseUrl}${path}`, {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(init.body ? { 'content-type': 'application/json' } : {}),
+          ...(init.headers ?? {}),
+        },
+      });
+      if (response.ok) return (await response.json()) as T;
+
+      const body = (await response.json().catch(() => null)) as
+        | { error?: string; message?: string; epoch?: string | null }
+        | null;
+      if (response.status === 409 && body?.error === 'epoch_mismatch') {
+        throw new EpochMismatchError(body.epoch ?? null);
+      }
+      if (response.status === 404) throw new EndpointMissingError(path);
+      throw new Error(body?.message ?? `Sync failed (HTTP ${response.status}).`);
+    };
+
+    try {
+      // Raced rather than relying on the abort alone: the token refresh is not
+      // abortable, and not every fetch honours the signal once the body streams.
+      return await Promise.race([attempt(), deadline]);
+    } catch (error) {
+      if (timedOut) throw new SyncTimeoutError(path);
+      throw error;
+    } finally {
+      clearTimeout(timer);
     }
-    if (response.status === 404) throw new EndpointMissingError(path);
-    throw new Error(body?.message ?? `Sync failed (HTTP ${response.status}).`);
   }
 
   return {

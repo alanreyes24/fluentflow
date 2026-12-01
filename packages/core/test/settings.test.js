@@ -32,6 +32,13 @@ test('compares copies by value and time', () => {
   assert.equal(sameSettings(a, {}), false);
 });
 
+test('compares object values regardless of key order, as Postgres jsonb returns them', () => {
+  const local = { fsrs: { value: { parameters: null, reviews: 1200, logLoss: 0.31, defaultLogLoss: 0.35 }, updatedAt: T1 } };
+  const fromServer = { fsrs: { value: { reviews: 1200, logLoss: 0.31, parameters: null, defaultLogLoss: 0.35 }, updatedAt: T1 } };
+  assert.equal(sameSettings(local, fromServer), true);
+  assert.deepEqual(mergeSettings(local, fromServer), mergeSettings(fromServer, local));
+});
+
 test('validates values per setting', () => {
   assert.equal(isSettingValue('dailyGoal', 20), true);
   assert.equal(isSettingValue('dailyGoal', 0), false);

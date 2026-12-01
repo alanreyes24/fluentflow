@@ -120,7 +120,23 @@ function newer<T>(a: SettingEntry<T> | undefined, b: SettingEntry<T> | undefined
   return serialize(a.value) >= serialize(b.value) ? a : b;
 }
 
-/** Values may be objects (the FSRS weights), so compare them as JSON. */
+/**
+ * Values may be objects (the FSRS weights), so compare them as JSON — with
+ * keys sorted. The server keeps settings in Postgres `jsonb`, which reorders
+ * object keys, so its copy of an unchanged FSRS result would otherwise never
+ * equal this device's: the setting would stay pending forever and be sent on
+ * every cycle.
+ */
 function serialize(value: unknown): string {
-  return typeof value === 'string' ? value : JSON.stringify(value);
+  return typeof value === 'string' ? value : JSON.stringify(sortKeys(value));
+}
+
+function sortKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (typeof value !== 'object' || value === null) return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .sort()
+      .map((key) => [key, sortKeys((value as Record<string, unknown>)[key])]),
+  );
 }

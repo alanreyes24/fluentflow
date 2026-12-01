@@ -1,6 +1,13 @@
 import { mergeSettings, resolveConflict, type Card, type Deck, type ReviewEvent, type UserSettings } from '@fluentflow/core';
 import { SyncEngine, type SyncStatus } from '../src/sync/engine';
-import { EndpointMissingError, EpochMismatchError, type SyncRecords, type SyncRemote } from '../src/sync/remote';
+import {
+  EndpointMissingError,
+  EpochMismatchError,
+  SyncTimeoutError,
+  createSyncRemote,
+  type SyncRecords,
+  type SyncRemote,
+} from '../src/sync/remote';
 import type { Repository } from '../src/db/repository';
 import { createTestRepository } from './fakes/database';
 
@@ -337,4 +344,85 @@ describe('sync engine', () => {
       await desktop.close();
     }
   });
+
+  it('keeps polling after the platform wrongly reports the device offline', async () => {
+    const server = new FakeServer();
+    const { repository, close } = await createTestRepository();
+    const engine = new SyncEngine({
+      repository,
+      userId: USER,
+      cloudEnabled: true,
+      remote: async () => server.remote(),
+      canSeed: true,
+      onStatus: () => {},
+      pushIntervalMs: 5,
+      pullIntervalMs: 20,
+    });
+    try {
+      await engine.start();
+      // The "back online" event never arrives, as after some wakes from sleep.
+      engine.setOnline(false);
+      const { hablar } = await studied(repository);
+
+      await waitFor(() => server.cards.get(hablar.id)?.record.repetitions === 1);
+      expect(await repository.countPending(USER)).toBe(0);
+    } finally {
+      engine.dispose();
+      await close();
+    }
+  });
 });
+
+describe('sync remote', () => {
+  it('gives up on a request that never answers, so the next cycle can run', async () => {
+    const remote = createSyncRemote('https://sync.test', {
+      timeoutMs: 20,
+      idToken: async () => 'token',
+      fetch: () => new Promise<Response>(() => {}),
+    });
+    await expect(remote.state()).rejects.toBeInstanceOf(SyncTimeoutError);
+  });
+
+  it('gives up when the sign-in token never arrives either', async () => {
+    const remote = createSyncRemote('https://sync.test', {
+      timeoutMs: 20,
+      idToken: () => new Promise<string>(() => {}),
+      fetch: async () => new Response('{}'),
+    });
+    await expect(remote.pull('e1')).rejects.toBeInstanceOf(SyncTimeoutError);
+  });
+
+  it('a timeout reads as offline to the engine, not as an error to act on', async () => {
+    const { repository, close } = await createTestRepository();
+    const statuses: SyncStatus[] = [];
+    const engine = new SyncEngine({
+      repository,
+      userId: USER,
+      cloudEnabled: true,
+      remote: async () =>
+        createSyncRemote('https://sync.test', {
+          timeoutMs: 20,
+          idToken: async () => 'token',
+          fetch: () => new Promise<Response>(() => {}),
+        }),
+      canSeed: true,
+      onStatus: (status) => statuses.push(status),
+      pushIntervalMs: 60_000_000,
+    });
+    try {
+      await engine.start();
+      expect(statuses.at(-1)).toMatchObject({ state: 'offline', error: null });
+    } finally {
+      engine.dispose();
+      await close();
+    }
+  });
+});
+
+async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
+  const started = Date.now();
+  while (!condition()) {
+    if (Date.now() - started > timeoutMs) throw new Error('Timed out waiting for the condition.');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

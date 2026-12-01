@@ -139,13 +139,21 @@ export class SyncEngine {
     if (wasOffline) void this.sync();
   }
 
-  /** Run a full cycle. Safe to call from anywhere, any time. */
-  async sync(): Promise<SyncStatus> {
+  /**
+   * Run a full cycle. Safe to call from anywhere, any time.
+   *
+   * `probe` tries even while the platform says the device is offline. That
+   * signal is a hint, not proof: after the Mac wakes, the renderer can miss
+   * the event that says the network is back and believe it is offline until
+   * restarted. The poll probes once per pull interval, so a stale hint costs
+   * one doomed request now and then instead of stopping sync for good.
+   */
+  async sync(options: { probe?: boolean } = {}): Promise<SyncStatus> {
     if (!this.cloudEnabled || !this.remote) {
       await this.refreshPendingCount();
       return this.status;
     }
-    if (!this.online) {
+    if (!this.online && !options.probe) {
       await this.refreshPendingCount();
       return this.emit({ state: 'offline' });
     }
@@ -167,6 +175,8 @@ export class SyncEngine {
         if (outcome.cardsApplied) await this.onRemoteCardsApplied?.();
       } while (this.rerunRequested && !this.disposed);
       await this.exchangeSettings(this.remote);
+      // The server answered, whatever the platform last said.
+      this.online = true;
 
       await this.refreshPendingCount();
       if (waiting) return this.emit({ state: 'waiting', error: null });
@@ -192,6 +202,10 @@ export class SyncEngine {
     if (this.disposed || this.running) return;
     await this.refreshPendingCount();
     const due = Date.now() - this.lastCycleAt >= this.pullIntervalMs;
+    if (!this.online) {
+      if (due) await this.sync({ probe: true });
+      return;
+    }
     if (this.status.pending > 0 || due) await this.sync();
   }
 
@@ -298,5 +312,5 @@ export class SyncEngine {
 }
 
 function isNetworkError(message: string): boolean {
-  return /network|offline|unavailable|failed to fetch|load failed|timeout|ETIMEDOUT|ENOTFOUND/i.test(message);
+  return /network|offline|unavailable|failed to fetch|load failed|timeout|timed out|ETIMEDOUT|ENOTFOUND/i.test(message);
 }
