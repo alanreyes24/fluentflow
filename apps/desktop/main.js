@@ -45,6 +45,7 @@ const windowState = require('./src/window-state');
 const updater = require('./updater');
 const { importApkg, EXTENSIONS } = require('./src/apkg');
 const { createWebBundles, shellFingerprint } = require('./src/web-bundle');
+const control = require('./src/control');
 
 // The name Electron derives every per-user path from. Without this it takes the
 // package name, `@fluentflow/desktop`, and the scope's slash turns into a
@@ -254,6 +255,21 @@ function createWindow() {
   window.on('closed', () => {
     mainWindow = null;
     rendererReady = false;
+    controlReady = false;
+  });
+
+  // Kept for `cli logs`. Newer Electron puts the details on the event, older
+  // versions pass them as arguments.
+  window.webContents.on('console-message', (event, level, message, line, sourceId) => {
+    const source = event.sourceId ?? sourceId;
+    pageLog.add(
+      control.consoleLevelName(event.level ?? level),
+      event.message ?? message,
+      source ? `${String(source).split('/').pop()}:${event.lineNumber ?? line}` : undefined,
+    );
+  });
+  window.webContents.on('did-start-navigation', (details) => {
+    if (!details.isSameDocument) controlReady = false;
   });
 
   mainWindow = window;
@@ -817,6 +833,89 @@ async function checkWebUpdates({ interactive, fromPage = false }) {
 // --- lifecycle --------------------------------------------------------------
 
 /**
+ * The control socket behind `npm run cli` (see `src/control.js`).
+ *
+ * A few commands are answered here; the rest are about the account, the
+ * database and sync, which live in the page, so they are passed to it and its
+ * answer is relayed. The page only answers commands it knows, so this cannot
+ * be used to run arbitrary code in it.
+ */
+const pageLog = control.createLogBuffer();
+let controlReady = false;
+let controlSequence = 0;
+const controlWaiting = new Map();
+
+/** Commands that run a sync may take as long as a slow first pull. */
+const PAGE_TIMEOUT_MS = { sync: 140_000 };
+
+function askPage(command, args) {
+  if (!mainWindow) return Promise.reject(new Error('The FluentFlow window is closed. Open it and try again.'));
+  if (!controlReady) {
+    return Promise.reject(new Error('The app has not finished loading (or this build predates the CLI).'));
+  }
+  const id = ++controlSequence;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      controlWaiting.delete(id);
+      reject(new Error(`The app did not answer "${command}" in time.`));
+    }, PAGE_TIMEOUT_MS[command] ?? 30_000);
+    controlWaiting.set(id, { resolve, reject, timer });
+    mainWindow.webContents.send('control:request', { id, command, args });
+  });
+}
+
+async function handleControl(command, args) {
+  switch (command) {
+    case 'ping':
+      return 'pong';
+    case 'app':
+      return {
+        version: app.getVersion(),
+        electron: process.versions.electron,
+        platform: process.platform,
+        userData: app.getPath('userData'),
+        windowOpen: Boolean(mainWindow),
+        pageUrl: mainWindow?.webContents.getURL() ?? null,
+        webBundle: webBundles ? await webBundles.status() : null,
+      };
+    case 'logs':
+      return pageLog.list(args);
+    case 'reload':
+      if (!mainWindow) throw new Error('The FluentFlow window is closed.');
+      mainWindow.webContents.reload();
+      return { reloading: true };
+    case 'status': {
+      const [page, shell] = await Promise.all([askPage('status', args), handleControl('app', {})]);
+      return { ...page, app: shell };
+    }
+    default:
+      return askPage(command, args);
+  }
+}
+
+function registerControl() {
+  ipcMain.on('control:ready', (event) => {
+    if (mainWindow && event.sender === mainWindow.webContents) controlReady = true;
+  });
+  ipcMain.on('control:response', (event, response) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    const waiting = controlWaiting.get(response?.id);
+    if (!waiting) return;
+    controlWaiting.delete(response.id);
+    clearTimeout(waiting.timer);
+    if (response.ok) waiting.resolve(response.result);
+    else waiting.reject(new Error(response.error ?? 'The app refused the request.'));
+  });
+
+  const socketPath = control.controlSocketPath(app.getPath('userData'));
+  control
+    .startControlServer({ socketPath, handle: handleControl })
+    .then((server) => app.on('will-quit', () => void server.close()))
+    // Not fatal: the app works without it, the CLI just cannot reach it.
+    .catch((error) => console.warn('[fluentflow] control socket unavailable:', error.message));
+}
+
+/**
  * One copy at a time.
  *
  * Two windows over one SQLite database in one profile is a corruption risk, and
@@ -856,6 +955,7 @@ if (!app.requestSingleInstanceLock()) {
     registerAiHandlers();
     registerImportHandlers();
     registerThemeSync();
+    registerControl();
     Menu.setApplicationMenu(buildMenu());
     createWindow();
 

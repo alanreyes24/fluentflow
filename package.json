@@ -31,7 +31,8 @@
     "icons": "node scripts/make-icons.mjs",
     "sample-deck": "npm run build -w @fluentflow/core && node scripts/make-sample-deck.mjs",
     "verify:web": "node scripts/verify-web.mjs",
-    "verify:desktop": "node scripts/verify-desktop.mjs"
+    "verify:desktop": "node scripts/verify-desktop.mjs",
+    "cli": "node apps/desktop/cli.mjs"
   },
   "engines": {
     "node": ">=26.1.0"

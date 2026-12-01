@@ -205,6 +205,31 @@ contextBridge.exposeInMainWorld('fluentflowDesktop', {
   reportTheme: (_name, preference) => {
     ipcRenderer.send('theme:set', preference);
   },
+
+  /**
+   * Answer `npm run cli` requests relayed by the main process. The handler
+   * gets a command name and its arguments and returns a JSON-safe result; a
+   * throw becomes the CLI's error message. Returns an unsubscribe function.
+   */
+  control: {
+    onRequest: (handler) => {
+      const listener = async (_event, request) => {
+        try {
+          const result = await handler(request.command, request.args ?? {});
+          ipcRenderer.send('control:response', { id: request.id, ok: true, result });
+        } catch (error) {
+          ipcRenderer.send('control:response', {
+            id: request.id,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      };
+      ipcRenderer.on('control:request', listener);
+      ipcRenderer.send('control:ready');
+      return () => ipcRenderer.removeListener('control:request', listener);
+    },
+  },
 });
 
 /**

@@ -95,6 +95,13 @@ export interface DesktopBridge {
   window?: {
     onFullscreenChange(listener: (fullscreen: boolean) => void): () => void;
   };
+  /**
+   * Requests from `npm run cli`, relayed by the shell. Optional: shells older
+   * than the CLI do not have it. Returns an unsubscribe function.
+   */
+  control?: {
+    onRequest(handler: (command: string, args: Record<string, unknown>) => Promise<unknown>): () => void;
+  };
 }
 
 declare global {

@@ -25,7 +25,8 @@ import { ExampleService } from '../ai/service';
 import { SyncEngine, type SyncStatus } from '../sync/engine';
 import { optimizeFsrsForAccount, type FsrsOptimizeOutcome } from './fsrs-optimize';
 import { createSyncRemote, syncBaseUrl } from '../sync/remote';
-import { isInstalledDesktopApp } from '../desktop';
+import { desktopBridge, isInstalledDesktopApp } from '../desktop';
+import { createControlHandler, type ControlContext } from './desktop-control';
 import { authApi, type AuthApi } from '../firebase/client';
 import { LOCAL_USER_ID, isCloudEnabled } from '../firebase/config';
 
@@ -391,6 +392,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await engineRef.current?.sync();
     await refreshDecks();
   }, [refreshDecks]);
+
+  // `npm run cli` in the desktop app. The handler reads the latest state
+  // through a ref, so it is registered once rather than on every render.
+  const controlRef = useRef<ControlContext | null>(null);
+  controlRef.current = {
+    repository,
+    user,
+    cloudAvailable: isCloudEnabled,
+    decks,
+    sync,
+    runSync: async () => {
+      const engine = engineRef.current;
+      if (!engine) return null;
+      const status = await engine.sync();
+      await refreshDecks();
+      return status;
+    },
+  };
+  useEffect(() => {
+    const control = desktopBridge()?.control;
+    if (!control) return;
+    const handle = createControlHandler(() => controlRef.current!);
+    // Results cross the bridge by structured clone; a JSON round trip keeps
+    // them to what the CLI can print.
+    return control.onRequest(async (command, args) => JSON.parse(JSON.stringify(await handle(command, args)) ?? 'null'));
+  }, []);
 
   const value = useMemo<AppState>(
     () => ({
