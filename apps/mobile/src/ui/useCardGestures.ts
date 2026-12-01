@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { Platform } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 import { ratingFromValue, type RatingName } from '@fluentflow/core';
 
 /**
@@ -40,6 +41,20 @@ export function useCardGestures({
   const latest = useRef({ onRate, enabled, onReveal, onReplay, active });
   latest.current = { onRate, enabled, onReveal, onReplay, active };
 
+  // The navigator keeps a study screen mounted under any screen pushed on top
+  // of it (the top bar pushes Home, and Home can start another session). Its
+  // listener was added first, so without this it would take R, Space and the
+  // number keys from the session on screen and act on its own, older card.
+  const focused = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      focused.current = true;
+      return () => {
+        focused.current = false;
+      };
+    }, []),
+  );
+
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const target = globalThis.document;
@@ -47,7 +62,7 @@ export function useCardGestures({
 
     const onKeyDown = (event: Event) => {
       const keyboard = event as KeyboardEvent;
-      if (!latest.current.active || event.defaultPrevented || keyboard.repeat ||
+      if (!focused.current || !latest.current.active || event.defaultPrevented || keyboard.repeat ||
           keyboard.isComposing || keyboard.ctrlKey || keyboard.metaKey || keyboard.altKey || keyboard.shiftKey) return;
       // Never steal a keystroke from a text field.
       if (isTextEntry(keyboard.target)) return;
