@@ -152,10 +152,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     //
     // React's cleanup does not run when a page is navigated away from or
     // reloaded, and on the web expo-sqlite keeps the connection in a worker
-    // that outlives the document. Left open, the next page finds the virtual
-    // file system half-initialised and fails with "Invalid VFS state" — so
-    // refreshing mid-session showed "FluentFlow could not start", and only a
-    // second refresh recovered.
+    // that outlives the document. Left open, it holds the database files and
+    // the next page has to wait for them (see `openDatabase`).
     //
     // `pagehide` rather than `beforeunload`: it fires for the back/forward
     // cache and in browsers where `beforeunload` is unreliable.
@@ -503,9 +501,12 @@ const RELOAD_MARKER = 'fluentflow.storageReload';
  *    usually a page that will never let go — a reload gets a clean document,
  *    and a second FluentFlow tab is the remaining cause, which the error
  *    message then names.
- *  - `Invalid VFS state` — wa-sqlite's own module state is now unusable, and
- *    no amount of retrying inside this document will clear it. A fresh
- *    document always works.
+ *  - `Invalid VFS state` — upstream expo-sqlite left its worker half set up
+ *    after the first failure, so every retry got this instead. The patch in
+ *    `patches/expo-sqlite+57.0.2.patch` makes the worker retryable and
+ *    releases the handles a failed attempt took, so this should no longer
+ *    appear; the reload stays as a fallback in case the patch is lost on an
+ *    expo-sqlite upgrade.
  *
  * So: retry the first, and reload once for the second. The marker keeps that
  * from becoming a loop — if a reload does not fix it, the error is real and

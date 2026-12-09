@@ -17,6 +17,8 @@ COPY package.json package-lock.json ./
 COPY packages/core/package.json packages/core/
 COPY apps/server/package.json apps/server/
 COPY apps/mobile/package.json apps/mobile/
+# postinstall applies these to node_modules (patch-package).
+COPY patches/ patches/
 RUN npm ci --no-audit --no-fund
 
 COPY . .

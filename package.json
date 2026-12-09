@@ -9,6 +9,7 @@
     "apps/mobile"
   ],
   "scripts": {
+    "postinstall": "patch-package",
     "build": "npm run build -w @fluentflow/core",
     "test": "npm run test -w @fluentflow/core && npm run test -w @fluentflow/server && npm run test -w @fluentflow/mobile && npm run test:desktop",
     "test:desktop": "node scripts/vendor-core.mjs --skip-build && node scripts/desktop-shell-fingerprint.mjs --check && node --test \"apps/desktop/test/*.test.mjs\"",
@@ -43,6 +44,7 @@
     "react-dom": "19.2.3"
   },
   "devDependencies": {
+    "patch-package": "^8.0.1",
     "puppeteer-core": "^24.43.1",
     "railway": "^3.19.0"
   },
