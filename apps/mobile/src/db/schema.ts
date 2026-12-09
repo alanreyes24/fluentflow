@@ -240,6 +240,15 @@ const migrations: Migration[] = [
       ALTER TABLE decks ADD COLUMN desiredRetention REAL;
     `);
   },
+  // 18 — the definition a cached set of examples was written for. Sentences
+  // are only right for one sense of a word, so a card whose definition differs
+  // must not be handed them. Rows from before this have no definition and
+  // never match, which makes the next reveal write them again.
+  async (db) => {
+    await db.execAsync(`
+      ALTER TABLE example_cache ADD COLUMN meaning TEXT;
+    `);
+  },
 ];
 
 export async function migrate(db: SQLiteDatabase): Promise<void> {

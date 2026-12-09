@@ -101,8 +101,8 @@ describe('SettingsScreen', () => {
   });
 
   it('actually clears the example cache when the button says it will', async () => {
-    await repository.cacheExamples('hablar', 'es', ['Yo hablo español.'], 'model');
-    expect(await repository.getCachedExamples('hablar', 'es')).not.toBeNull();
+    await repository.cacheExamples('hablar', 'es', 'to speak', ['Yo hablo español.'], 'model');
+    expect(await repository.getCachedExamples('hablar', 'es', 'to speak')).not.toBeNull();
 
     const examples = new ExampleService(repository);
     const reset = jest.spyOn(examples, 'reset');
@@ -111,7 +111,7 @@ describe('SettingsScreen', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Clear cached examples' }));
 
     await waitFor(async () => {
-      expect(await repository.getCachedExamples('hablar', 'es')).toBeNull();
+      expect(await repository.getCachedExamples('hablar', 'es', 'to speak')).toBeNull();
     });
     // The service's per-session state is reset too, so a key added since launch
     // is picked up without a restart.

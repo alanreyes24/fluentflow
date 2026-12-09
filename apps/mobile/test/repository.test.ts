@@ -520,13 +520,37 @@ describe('Repository', () => {
 
   it('does not cache fallback examples', async () => {
     const { repository } = context;
-    await repository.cacheExamples('hablar', 'es', ['«hablar» means "to speak".'], 'fallback');
-    expect(await repository.getCachedExamples('hablar', 'es')).toBeNull();
+    await repository.cacheExamples('hablar', 'es', 'to speak', ['«hablar» means "to speak".'], 'fallback');
+    expect(await repository.getCachedExamples('hablar', 'es', 'to speak')).toBeNull();
 
-    await repository.cacheExamples('hablar', 'es', ['Yo hablo español.'], 'model');
-    expect((await repository.getCachedExamples('hablar', 'es'))?.examples).toEqual([
+    await repository.cacheExamples('hablar', 'es', 'to speak', ['Yo hablo español.'], 'model');
+    expect((await repository.getCachedExamples('hablar', 'es', 'to speak'))?.examples).toEqual([
       'Yo hablo español.',
     ]);
+  });
+
+  it('only hands cached examples to a card with the same definition', async () => {
+    // "nalaziti" came back as "to be located" on a card that teaches "to find":
+    // sentences are written for one sense, and another definition is another sense.
+    const { repository } = context;
+    await repository.cacheExamples('nalaziti', 'bs', 'to be located', ['Ključ se nalazi u ladici.'], 'model');
+
+    expect(await repository.getCachedExamples('nalaziti', 'bs', 'to find')).toBeNull();
+    // Case and spacing are not a different definition.
+    expect((await repository.getCachedExamples('nalaziti', 'bs', '  To be  located '))?.examples).toEqual([
+      'Ključ se nalazi u ladici.',
+    ]);
+  });
+
+  it('never matches examples cached before definitions were recorded', async () => {
+    const { repository, database } = context;
+    await database.runAsync(
+      `INSERT INTO example_cache (word, language, examples, source, createdAt, translations)
+       VALUES ('zadatka', 'bs', '["Učitelj nam je dao mnogo teškog zadatka."]', 'model', '2026-09-12T20:03:36.804Z', '[]')`,
+    );
+
+    expect(await repository.getCachedExamples('zadatka', 'bs', 'task')).toBeNull();
+    expect(await repository.getCachedExamples('zadatka', 'bs', '')).toBeNull();
   });
 
   it('re-homes anonymous data onto a real account', async () => {

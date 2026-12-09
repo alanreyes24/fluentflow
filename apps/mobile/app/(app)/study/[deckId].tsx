@@ -422,8 +422,8 @@ export default function StudyScreen() {
       }
       // Sentences written for the old word or meaning are wrong for the new
       // one. Drop them from the card so they cannot come back on the next
-      // reveal, and regenerate past the word-keyed cache, which would
-      // otherwise hand the same stale sentences straight back.
+      // reveal, and regenerate past the cache, so an entry for the new word
+      // written by another deck cannot stand in for a fresh answer.
       const wordingChanged = normalizedFront !== card.front || back !== card.back;
       const updated = await repository.updateCard(card, {
         front: normalizedFront,
@@ -571,7 +571,14 @@ export default function StudyScreen() {
       // before writing so a definition update cannot restore an old schedule.
       const latest = await repository.getCard(card.id);
       if (!latest) throw new Error('The card is no longer available.');
-      const updated = await repository.updateCard(latest, { back: meaning });
+      // Sentences written for the old definition can show a different sense
+      // of the word. Drop them; the reveal effect sees the changed card and
+      // writes new ones, and the cache is keyed by definition, so it cannot
+      // hand the old ones back.
+      const updated = await repository.updateCard(latest, {
+        back: meaning,
+        ...(meaning !== latest.back ? { examples: [], exampleTranslations: [] } : {}),
+      });
       setQueue((current) => current.map((item) => (item.id === updated.id ? updated : item)));
       await refreshDecks();
     } catch {

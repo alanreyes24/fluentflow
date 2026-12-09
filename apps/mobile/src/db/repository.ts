@@ -809,19 +809,38 @@ export class Repository {
 
   // --- example cache -------------------------------------------------------
 
-  async getCachedExamples(word: string, language: string): Promise<ExampleCacheEntry | null> {
-    const row = await this.db.getFirstAsync<{ examples: string; translations: string; source: string; createdAt: string }>(
-      'SELECT examples, translations, source, createdAt FROM example_cache WHERE word = ? AND language = ?',
+  /**
+   * Examples cached for a word in one sense. `meaning` is the card's
+   * definition: sentences written for another definition of the same word are
+   * not returned, since they can show the wrong sense ("nalaziti" as "to be
+   * located" on a card that teaches "to find").
+   */
+  async getCachedExamples(word: string, language: string, meaning: string): Promise<ExampleCacheEntry | null> {
+    const row = await this.db.getFirstAsync<{
+      examples: string;
+      translations: string;
+      source: string;
+      createdAt: string;
+      meaning: string | null;
+    }>(
+      'SELECT examples, translations, source, createdAt, meaning FROM example_cache WHERE word = ? AND language = ?',
       normaliseWord(word),
       language,
     );
-    if (!row) return null;
+    if (!row || row.meaning === null || row.meaning !== normaliseMeaning(meaning)) return null;
     return { examples: parseJsonArray(row.examples), translations: parseJsonArray(row.translations), source: row.source, createdAt: row.createdAt };
   }
 
+  /**
+   * Cache examples for a word in the sense `meaning` describes. One entry per
+   * word: a second definition of the same word replaces it rather than sitting
+   * beside it, which costs a regeneration when two decks define a word
+   * differently but never shows either deck the other's sense.
+   */
   async cacheExamples(
     word: string,
     language: string,
+    meaning: string,
     examples: string[],
     source: string,
     translations: string[] = [],
@@ -831,19 +850,21 @@ export class Repository {
     // a second chance once it becomes available.
     if (source === 'fallback' || examples.length === 0) return;
     await this.db.runAsync(
-      `INSERT INTO example_cache (word, language, examples, source, createdAt, translations)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO example_cache (word, language, examples, source, createdAt, translations, meaning)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (word, language) DO UPDATE SET
          examples = excluded.examples,
          translations = excluded.translations,
          source = excluded.source,
-         createdAt = excluded.createdAt`,
+         createdAt = excluded.createdAt,
+         meaning = excluded.meaning`,
       normaliseWord(word),
       language,
       JSON.stringify(examples),
       source,
       new Date().toISOString(),
       JSON.stringify(translations),
+      normaliseMeaning(meaning),
     );
   }
 
@@ -1484,6 +1505,11 @@ function parseJsonArray(value: string): string[] {
 /** Cache key normalisation, so "Hablar " and "hablar" share one entry. */
 function normaliseWord(word: string): string {
   return word.trim().toLowerCase();
+}
+
+/** A definition as the example cache compares it: case and spacing ignored. */
+function normaliseMeaning(meaning: string): string {
+  return meaning.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
 /**

@@ -134,7 +134,7 @@ describe('example generation through the desktop shell', () => {
     const { repository } = context;
     const deck = await repository.createDeck('u1', 'Bosnian', 'bs');
     const card = await repository.addCard('u1', deck, 'knjiga', 'book', ['Stara knjiga.']);
-    await repository.cacheExamples('knjiga', 'bs', ['Stara knjiga.'], 'model');
+    await repository.cacheExamples('knjiga', 'bs', 'book', ['Stara knjiga.'], 'model');
     const service = new ExampleService(repository);
 
     const first = await service.forCard(card);
@@ -144,7 +144,7 @@ describe('example generation through the desktop shell', () => {
     const [stored] = await repository.listCards(card.deckId);
     expect(stored!.examples).toEqual(bsResult.examples);
     expect(stored!.exampleTranslations).toEqual(bsResult.translations);
-    expect((await repository.getCachedExamples('knjiga', 'bs'))?.translations).toEqual(bsResult.translations);
+    expect((await repository.getCachedExamples('knjiga', 'bs', 'book'))?.translations).toEqual(bsResult.translations);
 
     // New sessions and stale study-queue cards both avoid another inference.
     const second = await new ExampleService(repository).forCard(stored!);

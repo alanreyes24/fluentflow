@@ -9,6 +9,8 @@
  *                                  the page's recent console output
  *   npm run cli -- reload          reload the window (picks up a refreshed web build)
  *   npm run cli -- app             shell version, web build, data folder
+ *   npm run cli -- examples "Da, želim." --language bs [--meaning "Yes, I do."]
+ *                                  what the model writes for a card now (saves nothing)
  *
  * Add --json to any command for the raw answer.
  *
@@ -24,7 +26,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const { controlSocketPath, sendControlRequest } = require('./src/control.js');
 
-const COMMANDS = ['status', 'sync', 'decks', 'logs', 'reload', 'app', 'ping'];
+const COMMANDS = ['status', 'sync', 'decks', 'logs', 'reload', 'app', 'examples', 'ping'];
 
 const argv = process.argv.slice(2);
 const json = argv.includes('--json');
@@ -51,12 +53,27 @@ try {
 }
 
 function commandArgs() {
+  if (command === 'examples') return examplesArgs();
   if (command !== 'logs') return {};
   const index = argv.findIndex((arg) => arg === '-n' || arg === '--limit');
   return {
     limit: index >= 0 ? Number(argv[index + 1]) : 50,
     level: argv.includes('--errors') ? 'error' : argv.includes('--warnings') ? 'warning' : undefined,
   };
+}
+
+/** `examples <word> --language <bs|es> [--meaning <text>]`, flags in any order. */
+function examplesArgs() {
+  const rest = argv.slice(argv.indexOf(command) + 1);
+  const args = {};
+  const words = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === '--language' || arg === '--meaning') args[arg.slice(2)] = rest[++i];
+    else if (!arg.startsWith('--')) words.push(arg);
+  }
+  args.word = words.join(' ');
+  return args;
 }
 
 /** The packaged app's data folder first, then the development shell's. */
@@ -112,6 +129,14 @@ function print(name, result) {
       return;
     case 'app':
       return printApp(result);
+    case 'examples':
+      console.log(`Source    ${result.source}${result.attempts ? ` (${result.attempts} attempt${result.attempts === 1 ? '' : 's'})` : ''}`);
+      if (result.error) console.log(`Note      ${result.error}`);
+      result.examples.forEach((example, index) => {
+        console.log(`\n  ${example}`);
+        if (result.translations?.[index]) console.log(`  → ${result.translations[index]}`);
+      });
+      return;
     default:
       console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2));
   }
@@ -188,6 +213,8 @@ function printHelp() {
   npm run cli -- logs       recent console output  [-n 50] [--errors | --warnings]
   npm run cli -- reload     reload the window
   npm run cli -- app        shell version, web build and data folder
+  npm run cli -- examples "Da, želim." --language bs [--meaning "Yes, I do."]
+                            what the model writes for a card now; saves nothing
 
 Add --json for the raw answer.`);
 }

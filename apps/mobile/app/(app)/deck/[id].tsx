@@ -511,12 +511,17 @@ export default function DeckScreen() {
                   setDuplicateCardId(item.id);
                   return false;
                 }
+                // As in the study screen's edit: sentences written for the old
+                // word or definition are wrong for the new one, so they go,
+                // and the next reveal writes new ones.
+                const wordingChanged = normalizedFront !== item.front || back !== item.back;
                 await repository.updateCard(item, {
                   front: normalizedFront,
                   back,
                   grammarNotes,
                   relatedWords,
                   tags,
+                  ...(wordingChanged ? { examples: [], exampleTranslations: [] } : {}),
                 });
                 setDuplicateCardId(null);
                 setEditingCardId(null);

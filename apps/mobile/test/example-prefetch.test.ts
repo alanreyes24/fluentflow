@@ -210,6 +210,20 @@ describe('prefetching examples for upcoming cards', () => {
     expect(asked).toEqual(['nido']);
   });
 
+  it('writes new sentences for a card that defines the same word differently', async () => {
+    const { repository } = context;
+    const money = await repository.createDeck('u1', 'Money', 'es');
+    const park = await repository.createDeck('u1', 'Park', 'es');
+    const bank = await repository.addCard('u1', money, 'banco', 'bank');
+    const bench = await repository.addCard('u1', park, 'banco', 'bench');
+
+    await service.forCard(bank);
+    await service.forCard(bench);
+
+    // Not one generation shared: the first card's sentences are about money.
+    expect(asked).toEqual(['banco', 'banco']);
+  });
+
   it('leaves the card itself alone until it is revealed', async () => {
     const { repository } = context;
     const queue = await queueOf('nido');
@@ -218,7 +232,7 @@ describe('prefetching examples for upcoming cards', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     // The word cache has the sentences — that is what makes the reveal fast.
-    const cached = await repository.getCachedExamples('nido', 'es');
+    const cached = await repository.getCachedExamples('nido', 'es', 'meaning of nido');
     expect(cached?.examples).toEqual(sentencesFor('nido').examples);
 
     // The card does not, yet. If it did, rating the card from the stale copy

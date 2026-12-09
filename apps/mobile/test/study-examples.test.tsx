@@ -232,4 +232,42 @@ describe('StudyScreen examples', () => {
     );
     expect((await repository.getCard(card.id))?.back).toBe('prudent, sensible');
   });
+
+  it('drops the sentences written for the old definition when it regenerates one', async () => {
+    (globalThis as Record<string, unknown>).fluentflowDesktop = {
+      ai: {
+        status: jest.fn(async () => ({
+          dictionary: { available: false },
+          cloud: { available: true, configured: true },
+        })),
+        resolve: jest.fn(async () => ({
+          ok: true as const,
+          meanings: [{ word: 'banco', meaning: 'bench', source: 'model' as const, needsReview: true }],
+        })),
+        onProgress: () => () => {},
+      },
+    };
+    await repository.updateCard(card, {
+      front: 'banco',
+      back: 'bank',
+      examples: ['Abrí una cuenta en el banco.'],
+    });
+    const examples = new ExampleService(repository);
+    const generate = jest.spyOn(examples, 'forCard');
+
+    await renderScreen(<StudyScreen />, { repository, examples });
+    await screen.findByText('banco');
+    await reveal();
+    await screen.findByText('Abrí una cuenta en el banco.');
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Regenerate definition' }));
+    await screen.findByText('bench');
+
+    expect((await repository.getCard(card.id))?.examples).toEqual([]);
+    // The changed card goes back through the service, with nothing stale on it.
+    await waitFor(() => {
+      expect(generate.mock.calls.at(-1)?.[0]).toMatchObject({ back: 'bench', examples: [] });
+    });
+    expect(screen.queryByText('Abrí una cuenta en el banco.')).toBeNull();
+  });
 });

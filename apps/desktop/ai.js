@@ -178,11 +178,13 @@ async function examples(request, signal) {
       budgetMs: EXAMPLE_BUDGET_MS,
       maxTokens: language === 'bs' ? EXAMPLE_MAX_TOKENS_WITH_TRANSLATION : EXAMPLE_MAX_TOKENS,
       signal,
-      // Off on purpose: given a response schema the model returns usable
-      // sentences on the first attempt nearly every time (6/6 when measured),
-      // and a retry is a second billed request. Core still keeps the best
-      // partial answer, so a short result is not thrown away.
-      retryOnParseFailure: false,
+      // Off on purpose for most cards: given a response schema the model
+      // returns usable sentences on the first attempt nearly every time (6/6
+      // when measured), and a retry is a second billed request. Core still
+      // keeps the best partial answer, so a short result is not thrown away.
+      // Short phrase cards are the exception: their examples must use the
+      // whole phrase, a stricter check that is worth a second ask.
+      retryOnParseFailure: typeof word === 'string' && core.isShortPhrase(word),
     },
   );
 }

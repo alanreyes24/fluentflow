@@ -888,6 +888,16 @@ async function handleControl(command, args) {
       const [page, shell] = await Promise.all([askPage('status', args), handleControl('app', {})]);
       return { ...page, app: shell };
     }
+    // Example sentences for a word or phrase, from the same model and prompt
+    // a reveal uses. Nothing is saved: no card, no cache, so it can be run
+    // against any card's wording to see what the model writes for it now.
+    case 'examples': {
+      const word = typeof args.word === 'string' ? args.word.trim() : '';
+      if (!word) throw new Error('Give the word or phrase to write examples for.');
+      if (args.language !== 'bs' && args.language !== 'es') throw new Error('Give --language bs or --language es.');
+      const meaning = typeof args.meaning === 'string' && args.meaning.trim() ? args.meaning.trim() : undefined;
+      return ai.examples({ word, meaning, language: args.language, count: 2 });
+    }
     default:
       return askPage(command, args);
   }

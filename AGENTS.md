@@ -33,6 +33,8 @@ npm run cli -- decks     # due counts, card states, streak
 npm run cli -- logs      # recent console output (--errors, --warnings, -n 50)
 npm run cli -- reload    # reload the window
 npm run cli -- app       # shell version, web build, data folder
+npm run cli -- examples "Da, želim." --language bs --meaning "Yes, I do."
+                         # what the model writes for a card now; saves nothing
 ```
 
 Add `--json` for the raw answer. If the question needs something the CLI

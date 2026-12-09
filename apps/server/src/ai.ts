@@ -4,6 +4,7 @@ import {
   DEFAULT_REMOTE_MODEL,
   examplesSchemaFor,
   generateExamples,
+  isShortPhrase,
   isTargetLanguage,
   resolveMeanings,
   type GenerateExamplesResult,
@@ -101,7 +102,9 @@ export function examplesWithAi(
       infer: remoteInference(config, examplesSchemaFor(language)),
       budgetMs: EXAMPLE_BUDGET_MS,
       maxTokens: language === 'bs' ? EXAMPLE_MAX_TOKENS_WITH_TRANSLATION : EXAMPLE_MAX_TOKENS,
-      retryOnParseFailure: false,
+      // As in the desktop shell: one ask is enough, except for short phrase
+      // cards, whose stricter whole-phrase check is worth a second.
+      retryOnParseFailure: isShortPhrase(input.word),
     },
   );
 }

@@ -1,5 +1,5 @@
 import type { TargetLanguage } from '../types.js';
-import { isSentenceFront } from '../text/sentence.js';
+import { isSentenceFront, isShortPhrase, phraseVariants } from '../text/sentence.js';
 
 /**
  * Turning raw model output into example sentences.
@@ -203,6 +203,12 @@ function rejectionReason(
   // The model sometimes returns the instruction rather than an answer.
   if (/\b(?:json|array|format|instruct|generate \d)\b/i.test(text)) return 'echoes the prompt';
 
+  if (isShortPhrase(config.word)) {
+    if (phraseVariants(config.word).some((variant) => equivalent(text, variant))) return 'repeats the card';
+    if (!usesPhraseWhole(text, config.word)) return 'does not use the phrase whole';
+    return null;
+  }
+
   if (isSentenceFront(config.word)) {
     if (equivalent(text, config.word)) return 'repeats the card';
     if (!reusesSentence(text, config.word)) return 'does not reuse the sentence';
@@ -215,12 +221,65 @@ function rejectionReason(
 }
 
 /**
+ * Whether an example for a short phrase card uses the phrase as a unit: all of
+ * its words, together and in order, inflection allowed ("dobro" → "dobra"),
+ * in any of the card's listed alternatives.
+ *
+ * Sharing one word is not enough for these. "Nije on." came back as "Nije ona
+ * kriva…", and "Imam te." as "…te imam u šaci…": the card's words, doing
+ * something else.
+ *
+ * Where the card puts punctuation between its words — "Da, jesi.", "Ne,
+ * hvala.", "Ko, ja?" — the first word is a reply on its own, and the example
+ * must keep that shape: the phrase starts an utterance and the break is still
+ * there. Without it, "Da, jesi." ("Yes, you did.") was satisfied by "…svi
+ * znamo da jesi…" ("we all know that you did"). Phrases with no break inside
+ * ("Kao ti.", "Za nas.") may sit anywhere, since that is where they belong.
+ */
+export function usesPhraseWhole(example: string, cardPhrase: string): boolean {
+  const tokens = utteranceTokens(example);
+  return phraseVariants(cardPhrase).some((variant) => {
+    const phrase = utteranceTokens(variant);
+    if (phrase.length === 0) return false;
+    const hasBreak = phrase.slice(1).some((word) => word.opens);
+    return tokens.some((_, start) =>
+      phrase.every((word, offset) => {
+        const actual = tokens[start + offset];
+        if (!actual || !tokenMatches(actual.text, word.text)) return false;
+        const mustOpen = offset === 0 ? hasBreak : word.opens;
+        return !mustOpen || actual.opens;
+      }),
+    );
+  });
+}
+
+/**
+ * Folded words, each marked with whether it opens an utterance. Hyphenated
+ * words stay whole ("pa-pa"); a dash between spaces is a boundary.
+ */
+function utteranceTokens(value: string): { text: string; opens: boolean }[] {
+  const tokens: { text: string; opens: boolean }[] = [];
+  let opens = true;
+  for (const match of value.matchAll(/[\p{L}\p{M}\p{N}]+(?:[-'’][\p{L}\p{M}\p{N}]+)*|[.,;:!?…¿¡–—]|\s-\s/gu)) {
+    const piece = match[0];
+    if (/^[\p{L}\p{M}\p{N}]/u.test(piece)) {
+      const text = fold(piece);
+      if (text) tokens.push({ text, opens });
+      opens = false;
+    } else {
+      opens = true;
+    }
+  }
+  return tokens;
+}
+
+/**
  * Whether an example written for a sentence card carries over its wording.
  *
  * The whole card sentence will not appear (the prompt asks for it not to), so
- * the bar is one of its meaning-bearing words, inflection allowed: "hvala" for
- * "Baš ti hvala.", "apoteka" for "Gdje je najbliža apoteka?". Short function
- * words only count when the card has nothing longer ("Ja sam.").
+ * the bar is one of its meaning-bearing words, inflection allowed: "apoteka"
+ * for "Gdje je najbliža apoteka?". Short phrases ("Baš ti hvala.", "Ja sam.")
+ * are held to a stricter bar; see {@link usesPhraseWhole}.
  */
 export function reusesSentence(example: string, cardSentence: string): boolean {
   const exampleTokens = fold(example).split(/[^a-z0-9]+/).filter(Boolean);

@@ -5,6 +5,7 @@ import {
   buildPrompt,
   parseExamples,
   containsWord,
+  usesPhraseWhole,
   fallbackExamples,
   generateExamples,
   STOP_SEQUENCES,
@@ -82,16 +83,45 @@ test('clean JSON output parses directly', () => {
 });
 
 test('a sentence card asks for its key expression in new situations, not the sentence itself', () => {
-  const instruction = buildInstruction({ word: 'Baš ti hvala.', meaning: 'Thank you very much.', language: 'bs' });
+  const instruction = buildInstruction({
+    word: 'Gdje je najbliža apoteka?',
+    meaning: 'Where is the nearest pharmacy?',
+    language: 'bs',
+  });
 
-  assert.match(instruction, /flashcard is the Bosnian sentence "Baš ti hvala\."/);
-  assert.match(instruction, /Thank you very much\./);
+  assert.match(instruction, /flashcard is the Bosnian sentence "Gdje je najbliža apoteka\?"/);
+  assert.match(instruction, /Where is the nearest pharmacy\?/);
   assert.match(instruction, /reuse its key expression/);
+  // Stated as a constraint: as a bare hint, the words came back in other senses.
+  assert.match(instruction, /must keep that meaning in every new sentence/);
   assert.match(instruction, /Never repeat the original sentence/);
   assert.match(instruction, /ključni izraz/);
+  assert.match(instruction, /mjesto enklitika/);
   assert.match(instruction, /"translation" field/);
   // The word-card wording would ask for the whole sentence inside each example.
   assert.doesNotMatch(instruction, /using the word/);
+});
+
+test('a short phrase card asks for exchanges that use the whole phrase in its meaning', () => {
+  // "Da, želim." came back as "…ja zaista želim da završim…", where "da" is
+  // "to", not "yes": the card's words in a different job.
+  const instruction = buildInstruction({ word: 'Da, želim.', meaning: 'Yes, I do.', language: 'bs' });
+
+  assert.match(instruction, /flashcard is the Bosnian phrase "Da, želim\.", a complete utterance/);
+  assert.match(instruction, /Use it only with that meaning/);
+  assert.match(instruction, /short exchanges/);
+  assert.match(instruction, /then " – ", then the reply/);
+  assert.match(instruction, /Use the whole phrase, with its words in the same order/);
+  assert.match(instruction, /"da" kao veznik/);
+  assert.match(instruction, /"translation" field/);
+  // Not the long-sentence ask, which is what pushed replies into subordinate clauses.
+  assert.doesNotMatch(instruction, /reuse its key expression/);
+  assert.doesNotMatch(instruction, /subordinate clause/);
+});
+
+test('a short phrase card with alternatives says any of them will do', () => {
+  const instruction = buildInstruction({ word: 'Kao šta? / Kao što?', meaning: 'Like what?', language: 'bs' });
+  assert.match(instruction, /alternative forms \("Kao šta\?", "Kao što\?"\)/);
 });
 
 test('a word card keeps the word-card instruction', () => {
@@ -100,24 +130,82 @@ test('a word card keeps the word-card instruction', () => {
 
 test('examples for a sentence card reuse its wording without repeating it', () => {
   const raw = JSON.stringify([
-    { sentence: 'Baš ti hvala na pomoći.', translation: 'Thank you so much for the help.' },
-    { sentence: 'Baš ti hvala.', translation: 'Thank you very much.' },
+    { sentence: 'Gdje je najbliža apoteka koja radi noću?', translation: 'Where is the nearest pharmacy that is open at night?' },
+    { sentence: 'Gdje je najbliža apoteka?', translation: 'Where is the nearest pharmacy?' },
     { sentence: 'Idemo u kino večeras.', translation: 'We are going to the cinema tonight.' },
-    { sentence: 'Hvala vam što ste došli iako je padala kiša cijeli dan.', translation: 'Thank you for coming even though it rained all day.' },
+    { sentence: 'Pitao sam prolaznika gdje je apoteka jer me boljela glava.', translation: 'I asked a passer-by where the pharmacy was because I had a headache.' },
   ]);
-  const result = parseExamples(raw, { word: 'Baš ti hvala.', language: 'bs' });
+  const result = parseExamples(raw, { word: 'Gdje je najbliža apoteka?', language: 'bs' });
 
   assert.deepEqual(result.examples, [
-    'Baš ti hvala na pomoći.',
-    'Hvala vam što ste došli iako je padala kiša cijeli dan.',
+    'Gdje je najbliža apoteka koja radi noću?',
+    'Pitao sam prolaznika gdje je apoteka jer me boljela glava.',
   ]);
   assert.deepEqual(result.translations, [
-    'Thank you so much for the help.',
-    'Thank you for coming even though it rained all day.',
+    'Where is the nearest pharmacy that is open at night?',
+    'I asked a passer-by where the pharmacy was because I had a headache.',
   ]);
   assert.deepEqual(
     result.rejected.map((entry) => entry.reason),
     ['repeats the card', 'does not reuse the sentence'],
+  );
+});
+
+test('examples for a short phrase card must use the phrase whole, not just its words', () => {
+  // Every rejected sentence here is one the model wrote for a real card.
+  const cases = [
+    {
+      card: 'Da, jesi.',
+      rejected: 'Iako tvrdiš da nisi ništa znao o planu, svi znamo da jesi, jer si bio prisutan.',
+      accepted: 'Jesam li ja ovo pokvario? – Da, jesi, vidio sam te.',
+    },
+    {
+      card: 'Da, želim.',
+      rejected: 'Iako svi misle da je to previše teško, ja zaista želim da završim ovaj projekat.',
+      accepted: 'Hoćeš li još kafe? – Da, želim, hvala.',
+    },
+    {
+      card: 'Nije on.',
+      rejected: 'Nije ona kriva za taj nesporazum.',
+      accepted: 'Je li Marko razbio prozor? – Nije on, bio je njegov brat.',
+    },
+    {
+      card: 'Imam te.',
+      rejected: 'Konačno te imam u šaci, više ne možeš pobjeći.',
+      accepted: 'Pazi, padam! – Imam te, ne boj se.',
+    },
+    {
+      card: 'Da, pa?',
+      rejected: 'Rekao sam ti istinu, pa šta?',
+      accepted: 'Opet si zakasnio na posao. – Da, pa?',
+    },
+  ];
+  for (const { card, rejected, accepted } of cases) {
+    assert.ok(!usesPhraseWhole(rejected, card), `${card} rejects: ${rejected}`);
+    assert.ok(usesPhraseWhole(accepted, card), `${card} accepts: ${accepted}`);
+  }
+});
+
+test('a short phrase with no break in it may sit inside a sentence, inflected or in any listed form', () => {
+  assert.ok(usesPhraseWhole('Ona razmišlja baš kao ti.', 'Kao ti.'));
+  assert.ok(usesPhraseWhole('Ova odluka je najbolja za nas.', 'Za nas.'));
+  assert.ok(usesPhraseWhole('Treba mi nešto za put. – Kao što?', 'Kao šta? / Kao što?'));
+  assert.ok(usesPhraseWhole('Vidimo se sutra! – Pa-pa!', 'Pa-pa.'));
+});
+
+test('a short phrase card rejects an example that is only the card', () => {
+  const raw = JSON.stringify([
+    { sentence: 'Baš ti hvala.', translation: 'Thank you very much.' },
+    { sentence: 'Donio sam ti ručak. – Baš ti hvala, umirem od gladi.', translation: 'I brought you lunch. – Thanks so much, I am starving.' },
+    { sentence: 'Hvala vam što ste došli iako je padala kiša cijeli dan.', translation: 'Thank you for coming even though it rained all day.' },
+  ]);
+  const result = parseExamples(raw, { word: 'Baš ti hvala.', language: 'bs' });
+
+  assert.deepEqual(result.examples, ['Donio sam ti ručak. – Baš ti hvala, umirem od gladi.']);
+  assert.deepEqual(result.translations, ['I brought you lunch. – Thanks so much, I am starving.']);
+  assert.deepEqual(
+    result.rejected.map((entry) => entry.reason),
+    ['repeats the card', 'does not use the phrase whole'],
   );
 });
 

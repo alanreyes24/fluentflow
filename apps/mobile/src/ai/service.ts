@@ -15,8 +15,8 @@ import { generateExamplesOnWeb, webAiAvailable } from './web';
  *
  *  1. Examples already on the card (imported, or generated on another device
  *     and synced down).
- *  2. The `example_cache` table, keyed by word rather than card, so a word that
- *     appears in two decks is only ever generated once.
+ *  2. The `example_cache` table, keyed by word and definition rather than
+ *     card, so a word defined the same way in two decks is generated once.
  *  3. A speculative run started before the card was revealed — see
  *     {@link ExampleService.prefetch}.
  *  4. The model, falling back to written carrier sentences.
@@ -68,7 +68,7 @@ function reusable(card: Card, examples: string[], translations?: string[]): bool
 const PREFETCH_DEPTH = 3;
 
 export class ExampleService {
-  /** In-flight requests, keyed by word, so a double tap runs one inference. */
+  /** In-flight requests, keyed by word and definition, so a double tap runs one inference. */
   private readonly pending = new Map<string, Promise<ExampleResult>>();
   /** Cards queued for speculative generation, nearest to the user first. */
   private backlog: Card[] = [];
@@ -271,7 +271,7 @@ export class ExampleService {
     const key = cacheKey(card);
 
     if (!force) {
-      const cached = await this.repository.getCachedExamples(card.front, card.language);
+      const cached = await this.repository.getCachedExamples(card.front, card.language, card.back);
       if (cached && reusable(card, cached.examples, cached.translations)) {
         this.resolved.add(key);
         // Promote the cache hit onto the card so it syncs to other devices.
@@ -297,7 +297,7 @@ export class ExampleService {
       this.resolved.add(key);
 
       if (result.source === 'model' && result.examples.length > 0) {
-        await this.repository.cacheExamples(card.front, card.language, result.examples, 'model', result.translations);
+        await this.repository.cacheExamples(card.front, card.language, card.back, result.examples, 'model', result.translations);
         if (!speculation) await this.attachToCard(card, result.examples, result.translations);
       }
     }
@@ -379,9 +379,14 @@ export class ExampleService {
   }
 }
 
-/** Examples are cached by word, not by card: two decks share one generation. */
+/**
+ * Examples are cached by word and definition, not by card: two decks that
+ * define a word the same way share one generation. The definition is part of
+ * the key because the sentences are only right for one sense, and the same key
+ * decides which in-flight request a reveal joins.
+ */
 function cacheKey(card: Card): string {
-  return `${card.language}:${card.front.trim().toLowerCase()}`;
+  return `${card.language}:${card.front.trim().toLowerCase()}:${card.back.trim().replace(/\s+/g, ' ').toLowerCase()}`;
 }
 
 function sameExamples(a: string[], b: string[]): boolean {
