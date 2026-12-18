@@ -50,8 +50,24 @@ machine's Tailscale address instead to listen only there. Then in FluentFlow:
 **Settings › Read aloud › OmniVoice server**, enter `http://<that machine>:8765`,
 and pick **OmniVoice** as the voice source.
 
-`GET /health` reports whether the model is loaded, the voices it found, and how
-many clips it has made and rejected.
+`GET /health` reports whether the model is loaded, the voices it found, how
+many clips it has made and rejected, and whether it is paused (see below).
+
+### Sharing the GPU
+
+OmniVoice steps aside for GPU work that matters more. While Ollama has a model
+loaded (`--ollama`, on by default), while a process whose command line contains
+a `--yield-to` text runs, and inside `--quiet` hours, it unloads its model and
+answers new clips with 503; the app then uses the device's own voice. The
+desktop here runs with:
+
+```
+--idle-unload 86400 --quiet 02:50-04:30 --yield-to the-tech-digest\.venv
+```
+
+which keeps the model loaded all day, except around the Tech Digest's 3 AM run
+(its Ollama models need nearly all of the 12 GB card) and whenever anything
+from that project's environment is running.
 
 ## Keep it running (Windows)
 

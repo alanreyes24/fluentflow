@@ -13,18 +13,26 @@ quiet is made again, up to three times, before the card is reported as failed.
 
 The model is loaded on the first request and let go after a spell with no
 requests, so the GPU is free for other work (Ollama, games) in between.
+
+It also steps aside for other GPU work that matters more (see `GpuYield`):
+while Ollama has a model loaded, while a process named with `--yield-to`
+runs, and during `--quiet` hours, the model is unloaded and requests are
+refused with 503, which the app answers with the device's own voice.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import datetime as dt
 import hmac
 import io
+import json
 import logging
 import os
 import threading
 import time
+import urllib.request
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -55,6 +63,79 @@ class SpeechRequest(BaseModel):
     voice: str = "female"
 
 
+class GpuYield:
+    """Whether OmniVoice should leave the GPU to something else right now.
+
+    The GPU is shared with work that matters more than a flashcard: a nightly
+    pipeline that runs a large Ollama model needs nearly all of the card's
+    memory, and a model of ours loaded beside it can crash Ollama. So the
+    model is let go, and new clips refused, while any of these holds:
+
+    - the time is inside a `--quiet` window (e.g. 02:50-04:30), a backstop
+      for scheduled work that starts before it touches the GPU;
+    - a process whose command line contains a `--yield-to` text is running
+      (e.g. the pipeline's own folder name), caught before it loads a model;
+    - Ollama reports a model loaded, which covers anything else using it.
+
+    Each check is cheap, and the answer is kept for a few seconds.
+    """
+
+    def __init__(self, quiet: list[tuple[dt.time, dt.time]], processes: list[str], ollama_url: str | None):
+        self.quiet = quiet
+        self.processes = [text.lower() for text in processes]
+        self.ollama_url = ollama_url
+        self._checked_at = 0.0
+        self._reason: str | None = None
+
+    @staticmethod
+    def parse_window(text: str) -> tuple[dt.time, dt.time]:
+        start, _, end = text.partition("-")
+        return dt.time.fromisoformat(start.strip()), dt.time.fromisoformat(end.strip())
+
+    def reason(self) -> str | None:
+        """Why the GPU is not ours right now, or None when it is."""
+        now = time.monotonic()
+        if now - self._checked_at > 5:
+            self._reason = self._check()
+            self._checked_at = now
+        return self._reason
+
+    def _check(self) -> str | None:
+        clock = dt.datetime.now().time()
+        for start, end in self.quiet:
+            inside = start <= clock < end if start <= end else clock >= start or clock < end
+            if inside:
+                return f"quiet hours ({start:%H:%M}-{end:%H:%M})"
+        if self.processes:
+            try:
+                import psutil
+
+                for proc in psutil.process_iter(["cmdline"]):
+                    line = " ".join(proc.info.get("cmdline") or []).lower()
+                    # This server, and the launcher that started it, carry
+                    # the text in their own arguments.
+                    if "--yield-to" in line:
+                        continue
+                    for text in self.processes:
+                        if text in line:
+                            return f"{text} is running"
+            except Exception:  # noqa: BLE001 - a failed scan must not stop speech
+                log.debug("process scan failed", exc_info=True)
+        if self.ollama_url:
+            try:
+                with urllib.request.urlopen(f"{self.ollama_url}/api/ps", timeout=2) as response:
+                    models = json.load(response).get("models") or []
+                if models:
+                    return f"Ollama is using the GPU ({models[0].get('name', 'a model')})"
+            except Exception:  # noqa: BLE001 - Ollama not running is the usual case
+                pass
+        return None
+
+
+class Paused(Exception):
+    """OmniVoice has stepped aside for other GPU work."""
+
+
 @dataclass
 class Job:
     text: str
@@ -68,7 +149,16 @@ class Job:
 class Engine:
     """The model, the voice prompts, and the batching loop around them."""
 
-    def __init__(self, voices_dir: Path, batch_size: int, num_step: int, idle_unload_s: float, device: str):
+    def __init__(
+        self,
+        voices_dir: Path,
+        batch_size: int,
+        num_step: int,
+        idle_unload_s: float,
+        device: str,
+        gpu_yield: GpuYield | None = None,
+    ):
+        self.gpu_yield = gpu_yield or GpuYield([], [], None)
         self.voices_dir = voices_dir
         self.batch_size = batch_size
         self.num_step = num_step
@@ -113,10 +203,16 @@ class Engine:
         log.info("loaded in %.1fs with voices %s", time.monotonic() - started, sorted(self.prompts))
 
     def unload_if_idle(self) -> None:
+        reason = self.gpu_yield.reason()
         with self.lock:
-            if self.model is None or self.queue.qsize() or time.monotonic() - self.last_used < self.idle_unload_s:
+            if self.model is None:
                 return
-            log.info("idle for %ds, releasing the GPU", self.idle_unload_s)
+            if reason:
+                log.info("stepping aside: %s; releasing the GPU", reason)
+            elif self.queue.qsize() or time.monotonic() - self.last_used < self.idle_unload_s:
+                return
+            else:
+                log.info("idle for %ds, releasing the GPU", self.idle_unload_s)
             self.model = None
             self.prompts = {}
             torch.cuda.empty_cache()
@@ -163,6 +259,13 @@ class Engine:
             if not jobs:
                 continue
 
+            reason = await asyncio.to_thread(self.gpu_yield.reason)
+            if reason:
+                for job in jobs:
+                    if not job.future.done():
+                        job.future.set_exception(Paused(reason))
+                continue
+
             started = time.monotonic()
             try:
                 audios = await asyncio.to_thread(self.generate, jobs)
@@ -193,7 +296,7 @@ class Engine:
 
     async def idle_watch(self) -> None:
         while True:
-            await asyncio.sleep(30)
+            await asyncio.sleep(10)
             await asyncio.to_thread(self.unload_if_idle)
 
 
@@ -227,6 +330,7 @@ def make_app(engine: Engine, token: str | None = None) -> FastAPI:
             "queued": engine.queue.qsize(),
             "made": engine.made,
             "failed": engine.failed,
+            "paused": engine.gpu_yield.reason(),
         }
 
     @app.post("/speech")
@@ -247,6 +351,10 @@ def make_app(engine: Engine, token: str | None = None) -> FastAPI:
                 {"error": f"No '{request.voice}' voice for {request.language} on the OmniVoice server."},
                 status_code=400,
             )
+
+        paused = await asyncio.to_thread(engine.gpu_yield.reason)
+        if paused:
+            return JSONResponse({"error": f"OmniVoice is paused: {paused}."}, status_code=503)
 
         engine.last_used = time.monotonic()
         future = asyncio.get_running_loop().create_future()
@@ -271,6 +379,8 @@ def make_app(engine: Engine, token: str | None = None) -> FastAPI:
             wav = future.result()
         except ClipRejected as error:
             return JSONResponse({"error": str(error)}, status_code=422)
+        except Paused as error:
+            return JSONResponse({"error": f"OmniVoice is paused: {error}."}, status_code=503)
         except Exception as error:  # noqa: BLE001
             return JSONResponse({"error": f"OmniVoice failed: {error}"}, status_code=500)
         return Response(wav, media_type="audio/wav")
@@ -294,10 +404,40 @@ def main() -> None:
         default=os.environ.get("OMNIVOICE_TOKEN") or None,
         help="require this bearer token (or set OMNIVOICE_TOKEN); needed once the server is reachable from the internet",
     )
+    parser.add_argument(
+        "--quiet",
+        action="append",
+        default=[],
+        metavar="HH:MM-HH:MM",
+        help="local hours to leave the GPU alone, e.g. 02:50-04:30 (may be repeated)",
+    )
+    parser.add_argument(
+        "--yield-to",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="leave the GPU alone while a process whose command line contains TEXT runs (may be repeated)",
+    )
+    parser.add_argument(
+        "--ollama",
+        default="http://127.0.0.1:11434",
+        help="leave the GPU alone while this Ollama has a model loaded; 'off' to ignore Ollama",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    engine = Engine(args.voices, args.batch_size, args.steps, args.idle_unload, args.device)
+    try:
+        quiet = [GpuYield.parse_window(window) for window in args.quiet]
+    except ValueError:
+        parser.error("--quiet takes HH:MM-HH:MM")
+    gpu_yield = GpuYield(quiet, args.yield_to, None if args.ollama == "off" else args.ollama.rstrip("/"))
+    engine = Engine(args.voices, args.batch_size, args.steps, args.idle_unload, args.device, gpu_yield)
+    log.info(
+        "steps aside for: quiet %s, processes %s, ollama %s",
+        args.quiet or "none",
+        args.yield_to or "none",
+        gpu_yield.ollama_url or "off",
+    )
     if not engine.voices():
         parser.error(f"no voices in {args.voices}: add <voice>-<lang>.wav with a matching .txt transcript")
     log.info("voices: %s", engine.voice_files().keys())
