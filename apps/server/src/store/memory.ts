@@ -6,6 +6,7 @@ import {
   parseCursor,
   toStored,
   type PushResult,
+  type SpeechSource,
   type Store,
   type SyncChanges,
   type SyncRecords,
@@ -50,6 +51,21 @@ export class MemoryStore implements Store {
 
   async setServerValue(name: string, value: string): Promise<void> {
     this.serverValues.set(name, value);
+  }
+
+  async listSpeechSources(languages: string[]): Promise<SpeechSource[]> {
+    const sources: SpeechSource[] = [];
+    for (const [userId, data] of this.users) {
+      for (const { record: card } of data.cards.values()) {
+        if (card.deleted || !languages.includes(card.language) || !card.front.trim()) continue;
+        sources.push({ userId, text: card.front, language: card.language, suspended: Boolean(card.suspended), nextReview: card.nextReview });
+      }
+    }
+    return sources;
+  }
+
+  async existingSpeechClips(keys: string[]): Promise<Set<string>> {
+    return new Set(keys.filter((key) => this.speechClips.has(key)));
   }
 
   async getEpoch(userId: string): Promise<string | null> {

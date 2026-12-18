@@ -6,6 +6,7 @@ import {
   parseCursor,
   toStored,
   type PushResult,
+  type SpeechSource,
   type Store,
   type SyncChanges,
   type SyncRecords,
@@ -284,6 +285,42 @@ export class PostgresStore implements Store {
        ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
       [name, value],
     );
+  }
+
+  async listSpeechSources(languages: string[]): Promise<SpeechSource[]> {
+    await this.migrate();
+    const { rows } = await this.db.query<{
+      user_id: string;
+      front: string;
+      language: string;
+      suspended: boolean | null;
+      next_review: string | null;
+    }>(
+      `SELECT user_id, data->>'front' AS front, data->>'language' AS language,
+              (data->>'suspended')::boolean AS suspended, data->>'nextReview' AS next_review
+         FROM cards
+        WHERE data->>'language' = ANY($1)
+          AND NOT coalesce((data->>'deleted')::boolean, false)
+          AND btrim(coalesce(data->>'front', '')) <> ''`,
+      [languages],
+    );
+    return rows.map((row) => ({
+      userId: row.user_id,
+      text: row.front,
+      language: row.language,
+      suspended: Boolean(row.suspended),
+      nextReview: row.next_review ?? '',
+    }));
+  }
+
+  async existingSpeechClips(keys: string[]): Promise<Set<string>> {
+    await this.migrate();
+    if (keys.length === 0) return new Set();
+    const { rows } = await this.db.query<{ key: string }>(
+      'SELECT key FROM speech_clips WHERE key = ANY($1)',
+      [keys],
+    );
+    return new Set(rows.map((row) => row.key));
   }
 
   async check(): Promise<void> {

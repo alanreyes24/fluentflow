@@ -5,6 +5,7 @@ import {
   chatWithGemini,
   DEFAULT_SPEECH_MODEL,
   DEFAULT_SPEECH_VOICE,
+  DEFAULT_OMNIVOICE_VOICE,
   OMNIVOICE_MODEL,
   isOmniVoiceVoice,
   normalizeOmniVoiceEndpoint,
@@ -40,6 +41,7 @@ import {
 } from './validate.ts';
 import { EpochError, StoreUnavailableError, type Store } from './store/types.ts';
 import { desktopBundleManifest, type DesktopBundleManifest } from './desktop-bundle.ts';
+import { startSpeechPreparation } from './speech-prepare.ts';
 
 /**
  * The FluentFlow API.
@@ -56,9 +58,14 @@ import { desktopBundleManifest, type DesktopBundleManifest } from './desktop-bun
 export interface AppDeps {
   config: Config;
   store: Store;
+  /**
+   * Make OmniVoice clips for card fronts ahead of time (see
+   * `speech-prepare.ts`). The running server turns it on; tests leave it off.
+   */
+  prepareSpeech?: boolean;
 }
 
-export function createApp({ config, store }: AppDeps): express.Express {
+export function createApp({ config, store, prepareSpeech = false }: AppDeps): express.Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(cors({ origin: config.corsOrigins.includes('*') ? true : config.corsOrigins }));
@@ -180,6 +187,34 @@ export function createApp({ config, store }: AppDeps): express.Express {
    */
   const recordingKey = (userId: string, recordedHash: string) =>
     clipKey(`recording\u001f${userId}\u001f${recordedHash}`);
+  // Card fronts in the chosen languages get their OmniVoice clips made ahead
+  // of time, in the default OmniVoice voice the web build reads cards in.
+  if (prepareSpeech && config.omnivoiceToken && config.speechPrepareLanguages.length > 0) {
+    const voice = DEFAULT_OMNIVOICE_VOICE;
+    const keyFor = (text: string, language: string) =>
+      clipKey(speechCacheKey(text, language as TargetLanguage, voice, OMNIVOICE_MODEL));
+    startSpeechPreparation({
+      store,
+      languages: config.speechPrepareLanguages.filter((language) => isTargetLanguage(language)),
+      address: omniVoiceAddress,
+      clipKey: keyFor,
+      recordingKey: (userId, text, language) =>
+        recordingKey(userId, clipKey(recordedSpeechKey(text, language as TargetLanguage))),
+      make: async (text, language) => {
+        const endpoint = await omniVoiceAddress();
+        if (!endpoint) throw Object.assign(new Error('OmniVoice is not connected.'), { status: 503 });
+        const clip = await synthesizeOmniVoice(
+          { endpoint, token: config.omnivoiceToken },
+          text,
+          language as TargetLanguage,
+          voice,
+        );
+        await store.putSpeechClip(keyFor(text, language), clip.audio);
+      },
+      log: (message) => console.log(`[fluentflow] ${message}`),
+    });
+  }
+
   const speechCache = new Map<string, Uint8Array>();
   const SPEECH_CACHE_LIMIT = 200;
   const rememberClip = (key: string, audio: Uint8Array) => {

@@ -4,7 +4,7 @@ import { createStore } from './store/index.ts';
 
 const config = loadConfig();
 const store = createStore(config);
-const app = createApp({ config, store });
+const app = createApp({ config, store, prepareSpeech: true });
 
 const server = app.listen(config.port, config.host, () => {
   console.log(`[fluentflow] listening on http://${config.host}:${config.port} (${config.mode} mode)`);

@@ -76,9 +76,26 @@ export interface Store {
   getServerValue(name: string): Promise<string | null>;
   /** Set a server value, replacing what was there. */
   setServerValue(name: string, value: string): Promise<void>;
+  /**
+   * The front of every live card in these languages, across all users, for
+   * making read-aloud clips ahead of time.
+   */
+  listSpeechSources(languages: string[]): Promise<SpeechSource[]>;
+  /** Which of these clip keys are stored. */
+  existingSpeechClips(keys: string[]): Promise<Set<string>>;
   /** Resolves when the store can serve requests; rejects with why it cannot. */
   check(): Promise<void>;
   close(): Promise<void>;
+}
+
+/** One card's front, as {@link Store.listSpeechSources} gives it. */
+export interface SpeechSource {
+  userId: string;
+  text: string;
+  language: string;
+  suspended: boolean;
+  /** ISO time the card is next due. */
+  nextReview: string;
 }
 
 /** The user's collection has not been seeded yet, or was re-seeded since. */

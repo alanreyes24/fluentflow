@@ -33,6 +33,13 @@ export interface Config {
   omnivoiceUrl?: string;
   /** The bearer token that server was started with (`--token`). */
   omnivoiceToken?: string;
+  /**
+   * Deck languages whose cards get OmniVoice clips made ahead of time and kept
+   * in the database (see `speech-prepare.ts`), so the web build plays them at
+   * once, even with the OmniVoice machine off. SPEECH_PREPARE_LANGUAGES, e.g.
+   * `bs` (the default) or `bs,es`; `off` for none. Each clip is about 85 KB.
+   */
+  speechPrepareLanguages: string[];
   /** Firebase project id; required in firebase mode. */
   projectId?: string;
   /** Path to a service-account JSON file, or undefined to use ADC. */
@@ -111,6 +118,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     geminiSpeechModel: env.GEMINI_SPEECH_MODEL ?? undefined,
     omnivoiceUrl: env.OMNIVOICE_URL?.trim() || undefined,
     omnivoiceToken: env.OMNIVOICE_TOKEN?.trim() || undefined,
+    speechPrepareLanguages:
+      env.SPEECH_PREPARE_LANGUAGES?.trim() === 'off' ? [] : parseList(env.SPEECH_PREPARE_LANGUAGES) ?? ['bs'],
     projectId,
     credentialsPath,
     serviceAccountJson,

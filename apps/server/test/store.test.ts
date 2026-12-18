@@ -109,6 +109,37 @@ for (const [name, create] of implementations) {
       assert.equal(await store.getServerValue('omnivoice.address'), 'https://two.example');
     });
 
+    test('card fronts for read-aloud: live cards in the asked languages, across users', async () => {
+      await store.seed('speech-a', {
+        decks: [],
+        cards: [
+          card({ id: 's1', userId: 'speech-a', front: 'Dobro jutro.', language: 'bs', nextReview: '2026-12-18T00:00:00.000Z' }),
+          card({ id: 's2', userId: 'speech-a', front: 'Gone.', language: 'bs', deleted: true }),
+          card({ id: 's3', userId: 'speech-a', front: 'hola', language: 'es' }),
+          card({ id: 's4', userId: 'speech-a', front: 'Pauza.', language: 'bs', suspended: true }),
+        ],
+        reviewEvents: [],
+      });
+      await store.seed('speech-b', {
+        decks: [],
+        cards: [card({ id: 's1', userId: 'speech-b', front: 'Dobro jutro.', language: 'bs' })],
+        reviewEvents: [],
+      });
+      const sources = (await store.listSpeechSources(['bs']))
+        .filter((source) => source.userId.startsWith('speech-'))
+        .map(({ userId, text, suspended, nextReview }) => ({ userId, text, suspended, nextReview }))
+        .sort((a, b) => (a.userId + a.text).localeCompare(b.userId + b.text));
+      assert.deepEqual(sources, [
+        { userId: 'speech-a', text: 'Dobro jutro.', suspended: false, nextReview: '2026-12-18T00:00:00.000Z' },
+        { userId: 'speech-a', text: 'Pauza.', suspended: true, nextReview: '2024-09-04T10:00:00.000Z' },
+        { userId: 'speech-b', text: 'Dobro jutro.', suspended: false, nextReview: '2024-09-04T10:00:00.000Z' },
+      ]);
+
+      await store.putSpeechClip('have-1', new Uint8Array([1]));
+      assert.deepEqual([...(await store.existingSpeechClips(['have-1', 'missing-1']))], ['have-1']);
+      assert.deepEqual([...(await store.existingSpeechClips([]))], []);
+    });
+
     test('a user has no epoch until seeded', async () => {
       assert.equal(await store.getEpoch('fresh'), null);
       await assert.rejects(store.pull('fresh', 'x'), EpochError);
