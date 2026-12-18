@@ -697,3 +697,67 @@ test('OmniVoice voices go to OMNIVOICE_URL with its token, and are kept', async 
     await shared.close();
   }
 });
+
+test('the OmniVoice machine reports its tunnel address, signed with the token', async () => {
+  const realFetch = globalThis.fetch;
+  const gpuHosts: string[] = [];
+  const { pcmToWav } = await import('@fluentflow/core');
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (!url.includes('.trycloudflare.example/')) return realFetch(input, init);
+    gpuHosts.push(new URL(url).host);
+    return new Response(pcmToWav(new Uint8Array(24_000)), { headers: { 'content-type': 'audio/wav' } });
+  }) as typeof fetch;
+
+  const shared = new MemoryStore();
+  const config = loadConfig({ FLUENTFLOW_MODE: 'local', PORT: '0', OMNIVOICE_TOKEN: 'tok' } as NodeJS.ProcessEnv);
+  const s = await new Promise<Server>((resolve) => {
+    const listening = createApp({ config, store: shared }).listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  const url = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+  const report = (address: string, token?: string) =>
+    realFetch(`${url}/api/omnivoice/address`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ url: address }),
+    });
+  const status = async () =>
+    (await (await realFetch(`${url}/api/ai/status`, { headers: { authorization: 'Bearer local:tia' } })).json()).omniVoice;
+  const ask = (text: string) =>
+    realFetch(`${url}/api/ai/speech`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer local:tia' },
+      body: JSON.stringify({ text, language: 'bs', voice: 'omnivoice:female' }),
+    });
+
+  try {
+    assert.equal(await status(), false);
+    assert.equal((await report('https://one.trycloudflare.example')).status, 401);
+    assert.equal((await report('https://one.trycloudflare.example', 'wrong')).status, 401);
+    assert.equal((await report('not a url at all', 'tok')).status, 400);
+
+    assert.equal((await report('https://one.trycloudflare.example/', 'tok')).status, 200);
+    assert.equal(await status(), true);
+    assert.equal((await ask('Prva rečenica.')).status, 200);
+
+    // The tunnel restarted under a new address: the next clip goes there.
+    assert.equal((await report('https://two.trycloudflare.example', 'tok')).status, 200);
+    assert.equal((await ask('Druga rečenica.')).status, 200);
+    assert.deepEqual(gpuHosts, ['one.trycloudflare.example', 'two.trycloudflare.example']);
+    assert.equal(await shared.getServerValue('omnivoice.address'), 'https://two.trycloudflare.example');
+  } finally {
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+    globalThis.fetch = realFetch;
+    await shared.close();
+  }
+});
+
+test('without OMNIVOICE_TOKEN there is nowhere to report an address', async () => {
+  const response = await call('/api/omnivoice/address', {
+    user: '',
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer anything' },
+    body: JSON.stringify({ url: 'https://x.example' }),
+  });
+  assert.equal(response.status, 404);
+});

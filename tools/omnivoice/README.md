@@ -69,3 +69,29 @@ boot, starts the server, and restarts it 10 s after it exits. Output goes to
 `server.log`. Pass `-ExtraArgs "--token <secret>"` once the server is reachable
 from the internet. To remove it:
 `Unregister-ScheduledTask -TaskName 'FluentFlow OmniVoice'`.
+
+## Reach it from the web app (Windows)
+
+The web app's server runs on Railway, which cannot see a Meshnet or Tailscale
+address. A Cloudflare quick tunnel gives the OmniVoice server a public
+address with no Cloudflare account; the address changes whenever the tunnel
+restarts, so the machine reports it to the FluentFlow server itself.
+
+1. Put a long random token in `token.txt` next to `server.py`. The server
+   then requires it on every clip (`run-server.ps1` reads it), and the
+   FluentFlow server needs the same value as `OMNIVOICE_TOKEN` on Railway.
+   Enter it in the desktop app too (**Settings › Read aloud › OmniVoice
+   server**), which talks to the server directly.
+2. `winget install Cloudflare.cloudflared`
+3. From an administrator PowerShell in this folder:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File windows\install-tunnel-task.ps1 -HostAddress <the address the server listens on>
+   ```
+
+The task ("FluentFlow OmniVoice tunnel") runs `windows\run-tunnel.ps1`: it
+starts the tunnel, POSTs the address to
+`<server>/api/omnivoice/address` signed with the token, reports it again
+every 10 minutes, and restarts the tunnel if it stops answering. The
+FluentFlow server keeps the last address it was told in its database; it wins
+over `OMNIVOICE_URL`. Output goes to `tunnel.log`.

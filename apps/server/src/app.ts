@@ -7,6 +7,7 @@ import {
   DEFAULT_SPEECH_VOICE,
   OMNIVOICE_MODEL,
   isOmniVoiceVoice,
+  normalizeOmniVoiceEndpoint,
   isSpeechModel,
   isSpeechVoice,
   synthesizeOmniVoice,
@@ -22,7 +23,7 @@ import {
   type TargetLanguage,
   isTargetLanguage,
 } from '@fluentflow/core';
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Config } from './config.ts';
@@ -81,8 +82,62 @@ export function createApp({ config, store }: AppDeps): express.Express {
    * Browser AI proxy. The Gemini key stays in the server environment; only
    * capability metadata and validated results cross the localhost boundary.
    */
-  app.get('/api/ai/status', auth, (_req: AuthedRequest, res) => {
-    res.json(aiStatus({ config }));
+  app.get('/api/ai/status', auth, async (_req: AuthedRequest, res) => {
+    res.json(aiStatus({ config }, await omniVoiceAddress()));
+  });
+
+  /**
+   * Where the OmniVoice machine can be reached. The machine reports its own
+   * address (`POST /api/omnivoice/address`) because it sits behind a tunnel
+   * whose public address changes whenever the tunnel restarts; the address
+   * it last reported is kept in the database and wins over OMNIVOICE_URL.
+   * Read again every half minute, so a new address takes effect quickly even
+   * if another instance of the server took the report.
+   */
+  const OMNIVOICE_ADDRESS = 'omnivoice.address';
+  let reported: { address: string | null; readAt: number } | null = null;
+  const omniVoiceAddress = async (): Promise<string | null> => {
+    if (!reported || Date.now() - reported.readAt > 30_000) {
+      const address = await store.getServerValue(OMNIVOICE_ADDRESS).catch((error: unknown) => {
+        if (!(error instanceof StoreUnavailableError)) console.warn('[fluentflow] OmniVoice address lookup failed', error);
+        return null;
+      });
+      reported = { address, readAt: Date.now() };
+    }
+    return reported.address ?? config.omnivoiceUrl ?? null;
+  };
+
+  /**
+   * The OmniVoice machine reports its current address, signed with
+   * OMNIVOICE_TOKEN (the same token the server sends it). Not a user route:
+   * without a token configured, there is nothing to report to.
+   */
+  app.post('/api/omnivoice/address', async (req: Request, res: Response, next: NextFunction) => {
+    const expected = config.omnivoiceToken;
+    const given = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? '')?.[1]?.trim() ?? '';
+    if (!expected) {
+      res.status(404).json({ message: 'OmniVoice is not set up on this server. Set OMNIVOICE_TOKEN.' });
+      return;
+    }
+    const a = createHash('sha256').update(given).digest();
+    const b = createHash('sha256').update(expected).digest();
+    if (!given || !timingSafeEqual(a, b)) {
+      res.status(401).json({ message: 'That token is not this server\'s OmniVoice token.' });
+      return;
+    }
+    const address = normalizeOmniVoiceEndpoint((req.body as { url?: unknown } | undefined)?.url);
+    if (!address || (config.mode !== 'local' && !address.startsWith('https://'))) {
+      res.status(400).json({ message: 'url must be an https:// address.' });
+      return;
+    }
+    try {
+      await store.setServerValue(OMNIVOICE_ADDRESS, address);
+      reported = { address, readAt: Date.now() };
+      console.log(`[fluentflow] OmniVoice reported its address: ${address}`);
+      res.json({ address });
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.post('/api/ai/chat', auth, async (req: AuthedRequest, res: Response, next: NextFunction) => {
@@ -162,13 +217,14 @@ export function createApp({ config, store }: AppDeps): express.Express {
       }
       let audio = speechCache.get(key) ?? (await lookup(key));
       if (!audio) {
-        if (omniVoice && !config.omnivoiceUrl) {
-          res.status(503).json({ message: 'OmniVoice is not connected to the FluentFlow server. Set OMNIVOICE_URL.' });
+        const omniVoiceEndpoint = omniVoice ? await omniVoiceAddress() : null;
+        if (omniVoice && !omniVoiceEndpoint) {
+          res.status(503).json({ message: 'OmniVoice is not connected to the FluentFlow server. Set OMNIVOICE_URL, or have the OmniVoice machine report its address.' });
           return;
         }
-        const clip = omniVoice
+        const clip = omniVoice && omniVoiceEndpoint
           ? await synthesizeOmniVoice(
-              { endpoint: config.omnivoiceUrl!, token: config.omnivoiceToken },
+              { endpoint: omniVoiceEndpoint, token: config.omnivoiceToken },
               text,
               language,
               voice,

@@ -33,7 +33,7 @@ export interface AiStatus {
     keyUrl: string;
   };
   dictionary: DictionaryStatus;
-  /** Whether OmniVoice voices can be made here: OMNIVOICE_URL is set. */
+  /** Whether OmniVoice voices can be made here: the machine has an address. */
   omniVoice: boolean;
 }
 
@@ -48,7 +48,7 @@ const EXAMPLE_MAX_TOKENS = 128;
 /** Bosnian items carry an English translation, so the answer needs more room. */
 const EXAMPLE_MAX_TOKENS_WITH_TRANSLATION = 320;
 
-export function aiStatus({ config }: AiRequest): AiStatus {
+export function aiStatus({ config }: AiRequest, omniVoiceAddress: string | null): AiStatus {
   const model = config.geminiModel || DEFAULT_REMOTE_MODEL;
   const configured = Boolean(config.geminiApiKey?.trim());
   return {
@@ -61,7 +61,7 @@ export function aiStatus({ config }: AiRequest): AiStatus {
       keyUrl: KEY_URL,
     },
     dictionary: dictionaryStatus(),
-    omniVoice: Boolean(config.omnivoiceUrl),
+    omniVoice: Boolean(omniVoiceAddress),
   };
 }
 

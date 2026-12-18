@@ -102,6 +102,13 @@ for (const [name, create] of implementations) {
       assert.deepEqual([...(await store.getSpeechClip('clip-1'))!], [...wav]);
     });
 
+    test('server values are kept by name and replaced on write', async () => {
+      assert.equal(await store.getServerValue('omnivoice.address'), null);
+      await store.setServerValue('omnivoice.address', 'https://one.example');
+      await store.setServerValue('omnivoice.address', 'https://two.example');
+      assert.equal(await store.getServerValue('omnivoice.address'), 'https://two.example');
+    });
+
     test('a user has no epoch until seeded', async () => {
       assert.equal(await store.getEpoch('fresh'), null);
       await assert.rejects(store.pull('fresh', 'x'), EpochError);

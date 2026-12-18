@@ -42,6 +42,16 @@ export class MemoryStore implements Store {
     if (!this.speechClips.has(key)) this.speechClips.set(key, audio);
   }
 
+  private readonly serverValues = new Map<string, string>();
+
+  async getServerValue(name: string): Promise<string | null> {
+    return this.serverValues.get(name) ?? null;
+  }
+
+  async setServerValue(name: string, value: string): Promise<void> {
+    this.serverValues.set(name, value);
+  }
+
   async getEpoch(userId: string): Promise<string | null> {
     return this.users.get(userId)?.epoch ?? null;
   }

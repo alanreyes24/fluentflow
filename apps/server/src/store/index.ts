@@ -97,6 +97,14 @@ class LazyPostgresStore implements Store {
     return (await this.resolve()).putSpeechClip(...args);
   }
 
+  async getServerValue(...args: Parameters<Store['getServerValue']>) {
+    return (await this.resolve()).getServerValue(...args);
+  }
+
+  async setServerValue(...args: Parameters<Store['setServerValue']>) {
+    return (await this.resolve()).setServerValue(...args);
+  }
+
   async check() {
     return (await this.resolve()).check();
   }
@@ -130,6 +138,12 @@ class UnavailableStore implements Store {
     throw new StoreUnavailableError();
   }
   async putSpeechClip(): Promise<never> {
+    throw new StoreUnavailableError();
+  }
+  async getServerValue(): Promise<never> {
+    throw new StoreUnavailableError();
+  }
+  async setServerValue(): Promise<never> {
     throw new StoreUnavailableError();
   }
   async check(): Promise<never> {

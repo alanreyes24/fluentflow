@@ -94,6 +94,13 @@ const SCHEMA = `
     bytes       integer NOT NULL,
     created_at  timestamptz NOT NULL DEFAULT now()
   );
+
+  -- Values the server keeps for itself: see Store.getServerValue.
+  CREATE TABLE IF NOT EXISTS server_values (
+    name        text PRIMARY KEY,
+    value       text NOT NULL,
+    updated_at  timestamptz NOT NULL DEFAULT now()
+  );
 `;
 
 export class PostgresStore implements Store {
@@ -258,6 +265,24 @@ export class PostgresStore implements Store {
        ON CONFLICT (key) DO NOTHING`,
       // `pg` sends a Buffer as bytea; a bare Uint8Array is not guaranteed to be.
       [key, Buffer.from(audio), audio.byteLength],
+    );
+  }
+
+  async getServerValue(name: string): Promise<string | null> {
+    await this.migrate();
+    const { rows } = await this.db.query<{ value: string }>(
+      'SELECT value FROM server_values WHERE name = $1',
+      [name],
+    );
+    return rows[0]?.value ?? null;
+  }
+
+  async setServerValue(name: string, value: string): Promise<void> {
+    await this.migrate();
+    await this.db.query(
+      `INSERT INTO server_values (name, value) VALUES ($1, $2)
+       ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+      [name, value],
     );
   }
 

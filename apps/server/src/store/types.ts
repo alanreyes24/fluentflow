@@ -69,6 +69,13 @@ export interface Store {
   getSpeechClip(key: string): Promise<Uint8Array | null>;
   /** Keep a clip. Storing one that already exists is a no-op. */
   putSpeechClip(key: string, audio: Uint8Array): Promise<void>;
+  /**
+   * A value the server itself keeps, not any user's: for example the address
+   * the OmniVoice machine last reported (see `POST /api/omnivoice/address`).
+   */
+  getServerValue(name: string): Promise<string | null>;
+  /** Set a server value, replacing what was there. */
+  setServerValue(name: string, value: string): Promise<void>;
   /** Resolves when the store can serve requests; rejects with why it cannot. */
   check(): Promise<void>;
   close(): Promise<void>;
