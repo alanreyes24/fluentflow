@@ -52,12 +52,13 @@ function Send-Address($address) {
   }
 }
 
+# Checked through Cloudflare's resolver over HTTPS, not this machine's: a new
+# tunnel's name is looked up before Cloudflare publishes it, and Windows then
+# caches "no such name" for up to 15 minutes. (Plain DNS to 1.1.1.1 does not
+# work either: VPNs such as NordVPN block it.)
 function Test-Tunnel($address) {
-  try {
-    (Invoke-RestMethod -Uri "$address/health" -TimeoutSec 15).ok -eq $true
-  } catch {
-    $false
-  }
+  $body = & curl.exe -s -m 15 --doh-url https://1.1.1.1/dns-query "$address/health"
+  return ($LASTEXITCODE -eq 0) -and ("$body" -match '"ok"\s*:\s*true')
 }
 
 if (-not (Test-Path $tokenFile)) { Write-Log "no token.txt in $dir; stopping"; exit 1 }
