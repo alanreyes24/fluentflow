@@ -35,6 +35,9 @@ npm run cli -- reload    # reload the window
 npm run cli -- app       # shell version, web build, data folder
 npm run cli -- examples "Da, želim." --language bs --meaning "Yes, I do."
                          # what the model writes for a card now; saves nothing
+npm run cli -- omnivoice --check
+                         # OmniVoice server, whether a token is set, one test clip
+                         # (save a token with: ... | npm run cli -- omnivoice --token-stdin)
 ```
 
 Add `--json` for the raw answer. If the question needs something the CLI

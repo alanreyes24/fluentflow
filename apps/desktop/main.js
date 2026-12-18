@@ -898,6 +898,37 @@ async function handleControl(command, args) {
       const meaning = typeof args.meaning === 'string' && args.meaning.trim() ? args.meaning.trim() : undefined;
       return ai.examples({ word, meaning, language: args.language, count: 2 });
     }
+    // The OmniVoice server's token, kept like the API key (encrypted, never
+    // shown to the page). The CLI reads it from stdin so it is not on the
+    // command line. `check` asks the server for one clip, which is thrown
+    // away rather than cached, to show the token is accepted.
+    case 'omnivoice': {
+      if (args.token !== undefined) {
+        const token = typeof args.token === 'string' ? args.token.trim() : '';
+        if (!token) throw new Error('The token is empty.');
+        cloud.setSpeechServerToken(token);
+      }
+      const server = cloud.speechServer();
+      const result = { server, token: Boolean(cloud.speechServerToken()) };
+      if (args.check) {
+        if (!server) throw new Error('No OmniVoice server address is set. Add it in Settings › Read aloud.');
+        const token = cloud.speechServerToken();
+        try {
+          const response = await fetch(`${server}/speech`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify({ text: 'Dobar dan.', language: 'bs', voice: 'female' }),
+            signal: AbortSignal.timeout(180_000),
+          });
+          result.check = response.ok
+            ? { ok: true, bytes: (await response.arrayBuffer()).byteLength }
+            : { ok: false, status: response.status, error: (await response.text()).slice(0, 200) };
+        } catch (error) {
+          result.check = { ok: false, error: error.message };
+        }
+      }
+      return result;
+    }
     default:
       return askPage(command, args);
   }

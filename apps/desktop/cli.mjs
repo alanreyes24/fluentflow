@@ -11,6 +11,10 @@
  *   npm run cli -- app             shell version, web build, data folder
  *   npm run cli -- examples "Da, želim." --language bs [--meaning "Yes, I do."]
  *                                  what the model writes for a card now (saves nothing)
+ *   npm run cli -- omnivoice [--token-stdin] [--check]
+ *                                  the OmniVoice server and whether a token is set;
+ *                                  --token-stdin saves the token piped in, --check
+ *                                  asks the server for one clip
  *
  * Add --json to any command for the raw answer.
  *
@@ -26,7 +30,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const { controlSocketPath, sendControlRequest } = require('./src/control.js');
 
-const COMMANDS = ['status', 'sync', 'decks', 'logs', 'reload', 'app', 'examples', 'ping'];
+const COMMANDS = ['status', 'sync', 'decks', 'logs', 'reload', 'app', 'examples', 'omnivoice', 'ping'];
 
 const argv = process.argv.slice(2);
 const json = argv.includes('--json');
@@ -44,7 +48,9 @@ if (!COMMANDS.includes(command)) {
 
 try {
   const socketPath = await findSocket();
-  const result = await sendControlRequest(socketPath, command, commandArgs());
+  const result = await sendControlRequest(socketPath, command, await commandArgs(), {
+    timeoutMs: command === 'omnivoice' && argv.includes('--check') ? 200_000 : undefined,
+  });
   if (json) console.log(JSON.stringify(result, null, 2));
   else print(command, result);
 } catch (error) {
@@ -52,14 +58,27 @@ try {
   process.exit(1);
 }
 
-function commandArgs() {
+async function commandArgs() {
   if (command === 'examples') return examplesArgs();
+  if (command === 'omnivoice') return omniVoiceArgs();
   if (command !== 'logs') return {};
   const index = argv.findIndex((arg) => arg === '-n' || arg === '--limit');
   return {
     limit: index >= 0 ? Number(argv[index + 1]) : 50,
     level: argv.includes('--errors') ? 'error' : argv.includes('--warnings') ? 'warning' : undefined,
   };
+}
+
+/** The token comes from stdin, never the command line, where `ps` would show it. */
+async function omniVoiceArgs() {
+  const args = { check: argv.includes('--check') };
+  if (argv.includes('--token-stdin')) {
+    if (process.stdin.isTTY) throw new Error('Pipe the token in, e.g. `pbpaste | npm run cli -- omnivoice --token-stdin`.');
+    let input = '';
+    for await (const chunk of process.stdin) input += chunk;
+    args.token = input.trim();
+  }
+  return args;
 }
 
 /** `examples <word> --language <bs|es> [--meaning <text>]`, flags in any order. */
@@ -129,6 +148,15 @@ function print(name, result) {
       return;
     case 'app':
       return printApp(result);
+    case 'omnivoice':
+      console.log(`Server    ${result.server ?? 'not set'}`);
+      console.log(`Token     ${result.token ? 'set' : 'not set'}`);
+      if (result.check) {
+        console.log(
+          `Check     ${result.check.ok ? `ok, ${result.check.bytes} bytes of audio` : `failed${result.check.status ? ` (HTTP ${result.check.status})` : ''}: ${result.check.error}`}`,
+        );
+      }
+      return;
     case 'examples':
       console.log(`Source    ${result.source}${result.attempts ? ` (${result.attempts} attempt${result.attempts === 1 ? '' : 's'})` : ''}`);
       if (result.error) console.log(`Note      ${result.error}`);
@@ -215,6 +243,7 @@ function printHelp() {
   npm run cli -- app        shell version, web build and data folder
   npm run cli -- examples "Da, želim." --language bs [--meaning "Yes, I do."]
                             what the model writes for a card now; saves nothing
+  npm run cli -- omnivoice  OmniVoice server and token  [--token-stdin] [--check]
 
 Add --json for the raw answer.`);
 }
