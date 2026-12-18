@@ -135,6 +135,9 @@ for (const [name, create] of implementations) {
         { userId: 'speech-b', text: 'Dobro jutro.', suspended: false, nextReview: '2024-09-04T10:00:00.000Z' },
       ]);
 
+      const users = await store.listUserIds();
+      assert.ok(users.includes('speech-a') && users.includes('speech-b'));
+
       await store.putSpeechClip('have-1', new Uint8Array([1]));
       assert.deepEqual([...(await store.existingSpeechClips(['have-1', 'missing-1']))], ['have-1']);
       assert.deepEqual([...(await store.existingSpeechClips([]))], []);

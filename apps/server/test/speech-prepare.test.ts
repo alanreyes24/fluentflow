@@ -105,3 +105,12 @@ test('nothing is attempted while OmniVoice is not connected', async () => {
   assert.equal(pass.made, 0);
   assert.match(pass.stopped ?? '', /not connected/);
 });
+
+test('with shared recordings, one account\'s recording is enough to skip a text', async () => {
+  const store = new MemoryStore();
+  await seed(store, 'tia', [card('Snimljena.'), card('Nesnimljena.')]);
+  await seed(store, 'alan', [card('Snimljena.'), card('Nesnimljena.')]);
+  await store.putSpeechClip('rec:alan:bs:Snimljena.', new Uint8Array([1]));
+  const d = { ...deps(store), sharedRecordings: true };
+  assert.deepEqual((await missingClips(d)).map((item) => item.text), ['Nesnimljena.']);
+});

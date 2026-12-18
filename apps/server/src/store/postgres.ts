@@ -313,6 +313,12 @@ export class PostgresStore implements Store {
     }));
   }
 
+  async listUserIds(): Promise<string[]> {
+    await this.migrate();
+    const { rows } = await this.db.query<{ user_id: string }>('SELECT user_id FROM sync_users ORDER BY user_id');
+    return rows.map((row) => row.user_id);
+  }
+
   async existingSpeechClips(keys: string[]): Promise<Set<string>> {
     await this.migrate();
     if (keys.length === 0) return new Set();

@@ -187,6 +187,25 @@ export function createApp({ config, store, prepareSpeech = false }: AppDeps): ex
    */
   const recordingKey = (userId: string, recordedHash: string) =>
     clipKey(`recording\u001f${userId}\u001f${recordedHash}`);
+  /**
+   * On a private deployment (FLUENTFLOW_ALLOWED_EMAILS lists everyone who can
+   * sign in), the accounts share their deck recordings: a card plays the
+   * caller's own recording, else another account's of the same text. The
+   * accounts there are one household studying the same decks, and a person
+   * reading the sentence beats any synthetic voice. A public deployment keeps
+   * each account's recordings to itself.
+   */
+  const sharedRecordings = Boolean(config.allowedEmails?.length);
+  let knownUsers: { ids: string[]; readAt: number } | null = null;
+  const recordingKeysFor = async (userId: string, recordedHash: string): Promise<string[]> => {
+    const own = recordingKey(userId, recordedHash);
+    if (!sharedRecordings) return [own];
+    if (!knownUsers || Date.now() - knownUsers.readAt > 5 * 60_000) {
+      const ids = await store.listUserIds().catch(() => knownUsers?.ids ?? []);
+      knownUsers = { ids, readAt: Date.now() };
+    }
+    return [own, ...knownUsers.ids.filter((id) => id !== userId).map((id) => recordingKey(id, recordedHash))];
+  };
   // Card fronts in the chosen languages get their OmniVoice clips made ahead
   // of time, in the default OmniVoice voice the web build reads cards in.
   if (prepareSpeech && config.omnivoiceToken && config.speechPrepareLanguages.length > 0) {
@@ -200,6 +219,7 @@ export function createApp({ config, store, prepareSpeech = false }: AppDeps): ex
       clipKey: keyFor,
       recordingKey: (userId, text, language) =>
         recordingKey(userId, clipKey(recordedSpeechKey(text, language as TargetLanguage))),
+      sharedRecordings,
       make: async (text, language) => {
         const endpoint = await omniVoiceAddress();
         if (!endpoint) throw Object.assign(new Error('OmniVoice is not connected.'), { status: 503 });
@@ -235,20 +255,22 @@ export function createApp({ config, store, prepareSpeech = false }: AppDeps): ex
     const key = createHash('sha256')
       .update(speechCacheKey(text, language, speechVoice, speechModel))
       .digest('hex');
-    // A recording that came with one of the caller's decks is read first,
-    // whatever the voice.
-    const recordedKey = recordingKey(req.userId!, clipKey(recordedSpeechKey(text, language)));
+    // A recording that came with one of the caller's decks (or, on a private
+    // deployment, another account's) is read first, whatever the voice.
+    const recordedKeys = await recordingKeysFor(req.userId!, clipKey(recordedSpeechKey(text, language)));
     const lookup = (name: string) =>
       store.getSpeechClip(name).catch((error: unknown) => {
         if (!(error instanceof StoreUnavailableError)) console.warn('[fluentflow] speech clip lookup failed', error);
         return null;
       });
     try {
-      const recorded = speechCache.get(recordedKey) ?? (await lookup(recordedKey));
-      if (recorded) {
-        rememberClip(recordedKey, recorded);
-        res.type(audioMimeType(recorded)).send(Buffer.from(recorded));
-        return;
+      for (const recordedKey of recordedKeys) {
+        const recorded = speechCache.get(recordedKey) ?? (await lookup(recordedKey));
+        if (recorded) {
+          rememberClip(recordedKey, recorded);
+          res.type(audioMimeType(recorded)).send(Buffer.from(recorded));
+          return;
+        }
       }
       let audio = speechCache.get(key) ?? (await lookup(key));
       if (!audio) {

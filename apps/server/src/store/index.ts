@@ -109,6 +109,10 @@ class LazyPostgresStore implements Store {
     return (await this.resolve()).listSpeechSources(...args);
   }
 
+  async listUserIds() {
+    return (await this.resolve()).listUserIds();
+  }
+
   async existingSpeechClips(...args: Parameters<Store['existingSpeechClips']>) {
     return (await this.resolve()).existingSpeechClips(...args);
   }
@@ -158,6 +162,9 @@ class UnavailableStore implements Store {
     throw new StoreUnavailableError();
   }
   async existingSpeechClips(): Promise<never> {
+    throw new StoreUnavailableError();
+  }
+  async listUserIds(): Promise<never> {
     throw new StoreUnavailableError();
   }
   async check(): Promise<never> {

@@ -64,6 +64,10 @@ export class MemoryStore implements Store {
     return sources;
   }
 
+  async listUserIds(): Promise<string[]> {
+    return [...this.users.keys()];
+  }
+
   async existingSpeechClips(keys: string[]): Promise<Set<string>> {
     return new Set(keys.filter((key) => this.speechClips.has(key)));
   }

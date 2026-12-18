@@ -83,6 +83,8 @@ export interface Store {
   listSpeechSources(languages: string[]): Promise<SpeechSource[]>;
   /** Which of these clip keys are stored. */
   existingSpeechClips(keys: string[]): Promise<Set<string>>;
+  /** Every user with a collection on the server. */
+  listUserIds(): Promise<string[]>;
   /** Resolves when the store can serve requests; rejects with why it cannot. */
   check(): Promise<void>;
   close(): Promise<void>;

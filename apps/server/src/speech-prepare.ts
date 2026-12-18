@@ -27,6 +27,12 @@ export interface SpeechPreparerDeps {
   clipKey: (text: string, language: string) => string;
   /** The stored key of a user's deck recording of a text. */
   recordingKey: (userId: string, text: string, language: string) => string;
+  /**
+   * Whether one account's recording plays for every account (a private
+   * deployment, see `app.ts`). Then a text anyone has a recording of needs no
+   * clip; otherwise only one every owner has a recording of.
+   */
+  sharedRecordings?: boolean;
   /** Make one clip and store it. */
   make: (text: string, language: string) => Promise<void>;
   log?: (message: string) => void;
@@ -70,10 +76,13 @@ export async function missingClips(deps: SpeechPreparerDeps): Promise<{ text: st
     for (const key of await deps.store.existingSpeechClips(keys.slice(i, i + KEY_CHUNK))) existing.add(key);
   }
 
-  // Skip a text that has its clip, or that every card with it has a deck
-  // recording of (those cards play the recording).
+  // Skip a text that has its clip, or whose cards all play a deck recording.
+  const recorded = (entry: { recordings: string[] }) =>
+    deps.sharedRecordings
+      ? entry.recordings.some((key) => existing.has(key))
+      : entry.recordings.every((key) => existing.has(key));
   return [...owners.values()]
-    .filter((entry) => !existing.has(entry.key) && !entry.recordings.every((key) => existing.has(key)))
+    .filter((entry) => !existing.has(entry.key) && !recorded(entry))
     .map(({ text, language }) => ({ text, language }));
 }
 

@@ -761,3 +761,38 @@ test('without OMNIVOICE_TOKEN there is nowhere to report an address', async () =
   });
   assert.equal(response.status, 404);
 });
+
+test('on a private server, one account plays another account\'s deck recording', async () => {
+  const { recordedSpeechKey } = await import('@fluentflow/core');
+  const { createHash } = await import('node:crypto');
+  const shared = new MemoryStore();
+  const config = loadConfig({
+    FLUENTFLOW_MODE: 'local',
+    PORT: '0',
+    FLUENTFLOW_ALLOWED_EMAILS: 'alan@example.com,tia@example.com',
+  } as NodeJS.ProcessEnv);
+  const s = await new Promise<Server>((resolve) => {
+    const listening = createApp({ config, store: shared }).listen(0, '127.0.0.1', () => resolve(listening));
+  });
+  const url = `http://127.0.0.1:${(s.address() as AddressInfo).port}`;
+  const post = (path: string, body: unknown, user: string) =>
+    fetch(`${url}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer local:${user}` },
+      body: JSON.stringify(body),
+    });
+  try {
+    for (const user of ['alan', 'tia']) await shared.seed(user, { decks: [], cards: [], reviewEvents: [] });
+    const id = createHash('sha256').update(recordedSpeechKey('¿Dónde está la playa?', 'es')).digest('hex');
+    const mp3 = Buffer.from([0x49, 0x44, 0x33, 4, 0, 7, 7]);
+    assert.equal((await post('/api/speech/recordings', { recordings: [{ id, audio: mp3.toString('base64') }] }, 'alan')).status, 200);
+
+    const theirs = await post('/api/ai/speech', { text: '¿Dónde está la playa?', language: 'es', voice: 'omnivoice:female' }, 'tia');
+    assert.equal(theirs.status, 200);
+    assert.equal(theirs.headers.get('content-type'), 'audio/mpeg');
+    assert.deepEqual(Buffer.from(await theirs.arrayBuffer()), mp3);
+  } finally {
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+    await shared.close();
+  }
+});
