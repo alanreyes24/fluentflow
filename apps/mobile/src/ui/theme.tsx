@@ -158,6 +158,66 @@ const dark: Palette = {
   heat: ['#16161a', '#2e2e33', '#52525b', '#a1a1aa', '#d4d4d8'],
 };
 
+/**
+ * Pink palettes, for one person's account. Only the neutrals and the accent
+ * change: the status colours, ratings and the streak flame keep their meaning.
+ */
+const pinkLight: Palette = {
+  ...light,
+  background: '#fdf4f7',
+  surfaceSunken: '#fbe8ef',
+  bar: 'rgba(255, 250, 252, 0.85)',
+  border: '#f5d0de',
+  borderStrong: '#eeb4ca',
+  divider: '#f9e1ea',
+  hover: 'rgba(190, 24, 93, 0.06)',
+  accentSoft: 'rgba(219, 39, 119, 0.10)',
+  text: '#2a0f1c',
+  textMuted: '#6b3a52',
+  textFaint: '#7d4b63',
+  accent: '#be185d',
+  accentHover: '#9d174d',
+  accentPressed: '#831843',
+  fill: '#db2777',
+  fillHover: '#be185d',
+  streakSoft: '#fbe3e0',
+  heat: ['#fbe8ef', '#f9c4d9', '#f28bb5', '#db2777', '#9d174d'],
+};
+
+const pinkDark: Palette = {
+  ...dark,
+  background: '#160b10',
+  surface: '#1f1117',
+  surfaceRaised: '#26141c',
+  surfaceSunken: '#12090d',
+  bar: 'rgba(22, 11, 16, 0.9)',
+  border: '#3a1f2b',
+  borderStrong: '#57303f',
+  divider: '#2e1922',
+  hover: 'rgba(255, 182, 213, 0.07)',
+  accentSoft: 'rgba(244, 114, 182, 0.14)',
+  text: '#fdf2f7',
+  textMuted: '#d4a5bb',
+  textFaint: '#b88aa0',
+  accent: '#f9a8d4',
+  accentHover: '#fbcfe8',
+  accentPressed: '#f472b6',
+  accentText: '#2a0a18',
+  fill: '#9d174d',
+  fillHover: '#be185d',
+  fillText: '#ffffff',
+  streakSoft: '#2e1a1c',
+  heat: ['#1a0d13', '#4a1d32', '#831843', '#db2777', '#f9a8d4'],
+};
+
+/**
+ * Tatiana's account gets the pink palettes. The app knows people only by
+ * their email, so any signed-in address with "tatiana" in it counts.
+ */
+export function wantsPinkTheme(email: string | null | undefined): boolean {
+  return !!email && email.toLowerCase().includes('tatiana');
+}
+
 export const spacing = {
   xs: 4,
   sm: 8,
@@ -258,12 +318,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [preference]);
 
   const name: ThemeName = preference === 'system' ? (system === 'dark' ? 'dark' : 'light') : preference;
+  const pink = wantsPinkTheme(app?.user?.email);
+  const palette = name === 'dark' ? (pink ? pinkDark : dark) : pink ? pinkLight : light;
 
   // A keyboard focus ring in the accent colour for the web and desktop builds.
   // See `installFocusRing`.
   useEffect(() => {
-    installFocusRing(name === 'dark' ? dark.accent : light.accent);
-  }, [name]);
+    installFocusRing(palette.accent);
+  }, [palette]);
 
   const value = useMemo<ThemeContextValue>(() => {
     return {
@@ -274,14 +336,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       },
       theme: {
         name,
-        colors: name === 'dark' ? dark : light,
+        colors: palette,
         spacing,
         radius,
         elevation: name === 'dark' ? elevation.dark : elevation.light,
         typography,
       },
     };
-  }, [preference, name, updateSettings]);
+  }, [preference, name, palette, updateSettings]);
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }
