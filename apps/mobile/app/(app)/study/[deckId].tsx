@@ -241,10 +241,19 @@ export default function StudyScreen() {
   // With an OmniVoice voice, example sentences get clips too. Make them the
   // moment the sentences exist (prefetched ones included), so an example's
   // speaker plays at once instead of waiting on the GPU.
+  //
+  // Only for the card on screen and the next one, though: sentences are
+  // written several cards ahead, and asking OmniVoice for all of their clips
+  // at once queued the card being studied behind them, so nothing played for
+  // half a minute. A card further on gets its clips when it comes up (the
+  // reveal announces its sentences again).
+  const nearCardIds = useRef<string[]>([]);
+  nearCardIds.current = [card?.id, nextCard?.id].filter((id): id is string => Boolean(id));
   useEffect(() => {
     if (!exampleService) return;
     return exampleService.onExamples((exampleCard, result) => {
       if (!examplesUseNaturalVoice(exampleCard.deckId)) return;
+      if (!nearCardIds.current.includes(exampleCard.id)) return;
       for (const sentence of result.examples) prefetchSpeech(sentence, exampleCard.language);
     });
   }, [exampleService]);
@@ -489,7 +498,9 @@ export default function StudyScreen() {
               ? 'readAloudFallbackDaily'
               : reason === 'omnivoice'
                 ? 'readAloudFallbackOmniVoice'
-                : 'readAloudFallback',
+                : reason === 'slow'
+                  ? 'readAloudFallbackSlow'
+                  : 'readAloudFallback',
           ),
           5000,
         );

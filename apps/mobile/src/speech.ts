@@ -5,6 +5,7 @@ import {
   audioMimeType,
   isOmniVoiceVoice,
   isSpeechVoice,
+  pcmToWav,
   type OmniVoiceVoice,
   type SpeechVoice,
   type TargetLanguage,
@@ -156,9 +157,43 @@ export function prefetchSpeech(text: string, language: TargetLanguage): void {
   void clipUrl(trimmed, language).catch(() => undefined);
 }
 
+/** How long a natural clip may take before the device's voice reads the card instead. */
+export const NATURAL_SPEECH_WAIT_MS = 6000;
+
+/** A twentieth of a second of silence, made once. */
+let silence: string | null = null;
+function silenceUrl(): string {
+  silence ??= URL.createObjectURL(new Blob([pcmToWav(new Uint8Array(800), 8000) as BlobPart], { type: 'audio/wav' }));
+  return silence;
+}
+
+let player: HTMLAudioElement | null = null;
+
+/**
+ * The one element every natural clip plays through, started on silence now.
+ *
+ * Safari only lets audio play during a tap, or on an element that was already
+ * played during one. A clip arrives seconds after the tap that asked for it
+ * (OmniVoice can take a while), so a fresh `Audio` would be refused without a
+ * sound. Playing silence on the shared element while the tap is still being
+ * handled lets the clip play on it later.
+ */
+function unlockedPlayer(): HTMLAudioElement {
+  player ??= new Audio();
+  try {
+    player.src = silenceUrl();
+    void player.play()?.catch(() => undefined);
+  } catch {
+    // Some test environments have an Audio without play().
+  }
+  return player;
+}
+
 /**
  * Speak `text`, interrupting anything still being read. A natural clip that
- * cannot be had falls back to the system voice.
+ * cannot be had, or does not arrive within {@link NATURAL_SPEECH_WAIT_MS},
+ * falls back to the system voice; a slow clip keeps downloading, so the card
+ * plays in the natural voice next time.
  *
  * @returns false when nothing could be spoken.
  */
@@ -170,20 +205,34 @@ export function speak(text: string, language: TargetLanguage): boolean {
   if (naturalSpeechAvailable()) {
     const mine = generation;
     const omniVoice = isOmniVoiceVoice(naturalVoice());
+    const audio = unlockedPlayer();
+    let settled = false;
+    const fallBack = (reason: SpeechFallbackReason) => {
+      if (settled || mine !== generation) return;
+      settled = true;
+      clearTimeout(slow);
+      for (const listener of fallbackListeners) listener(reason);
+      speakWithSystemVoice(trimmed, language);
+    };
+    const slow = setTimeout(() => fallBack('slow'), NATURAL_SPEECH_WAIT_MS);
     clipUrl(trimmed, language)
       .then((url) => {
-        if (mine !== generation) return;
-        const audio = new Audio(url);
+        if (settled || mine !== generation) return;
+        settled = true;
+        clearTimeout(slow);
+        audio.src = url;
         playing = audio;
-        return audio.play();
+        return audio.play()?.catch((error: unknown) => {
+          // Refused by the browser (no tap to play it on): read it aloud anyway.
+          if (mine !== generation) return;
+          console.warn('[fluentflow] the browser would not play the clip, using the system voice:', error);
+          speakWithSystemVoice(trimmed, language);
+        });
       })
       .catch((error: unknown) => {
-        if (mine !== generation) return;
         console.warn('[fluentflow] natural read-aloud failed, using the system voice:', error);
         const message = error instanceof Error ? error.message : String(error);
-        const reason: SpeechFallbackReason = omniVoice ? 'omnivoice' : /daily/i.test(message) ? 'daily-limit' : 'error';
-        for (const listener of fallbackListeners) listener(reason);
-        speakWithSystemVoice(trimmed, language);
+        fallBack(omniVoice ? 'omnivoice' : /daily/i.test(message) ? 'daily-limit' : 'error');
       });
     return true;
   }
@@ -231,8 +280,11 @@ export function useCanSpeakExample(language: TargetLanguage | undefined, deckId?
   return system || (language !== undefined && examplesUseNaturalVoice(deckId));
 }
 
-/** Why a card fell back: Gemini's daily cap, OmniVoice out of reach, or any other Gemini failure. */
-export type SpeechFallbackReason = 'daily-limit' | 'omnivoice' | 'error';
+/**
+ * Why a card fell back: Gemini's daily cap, OmniVoice out of reach, the clip
+ * taking too long, or any other Gemini failure.
+ */
+export type SpeechFallbackReason = 'daily-limit' | 'omnivoice' | 'slow' | 'error';
 const fallbackListeners = new Set<(reason: SpeechFallbackReason) => void>();
 
 /** Hear about a card being read by the system voice because the natural voice could not. */
@@ -259,7 +311,11 @@ function speakWithSystemVoice(text: string, language: TargetLanguage): boolean {
 
 export function stopSpeaking(): void {
   generation++;
-  playing?.pause();
+  try {
+    playing?.pause();
+  } catch {
+    // Some test environments have an Audio without pause().
+  }
   playing = null;
   synth()?.cancel();
 }
