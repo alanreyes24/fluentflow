@@ -11,9 +11,9 @@ import { EndpointMissingError, EpochMismatchError, type SyncRemote } from './rem
  *
  *  1. **Adopt the server's collection.** The first time a device meets the
  *     server (or after the collection was re-seeded), it throws its own copy
- *     away and downloads the server's. Only a device allowed to seed — the
- *     desktop app — uploads its copy instead, and only when the server has
- *     nothing yet.
+ *     away and downloads the server's. When the server has nothing yet, the
+ *     device uploads its copy instead: the desktop app always, any other
+ *     device only once it has at least one card.
  *  2. **Push, then pull.** Local changes are queued (`syncStatus = 'pending'`)
  *     and pushed; the server keeps the newer of its copy and ours and hands
  *     back its copy when ours lost. Then everything that changed on the server
@@ -45,7 +45,8 @@ export interface SyncEngineOptions {
   remote: () => Promise<SyncRemote | null>;
   /**
    * Whether this device may create the server's collection from its own copy
-   * when the server has none. Every other device waits for it.
+   * when the server has none, even an empty one. Every other device does so
+   * only once it has a card, and waits until then.
    */
   canSeed: boolean;
   onStatus: (status: SyncStatus) => void;
@@ -261,8 +262,12 @@ export class SyncEngine {
     serverEpoch: string | null,
   ): Promise<{ cardsApplied: boolean; waiting: boolean }> {
     if (serverEpoch === null) {
-      if (!this.canSeed) return { cardsApplied: false, waiting: true };
       const records = await this.repository.collectionForUpload(this.userId);
+      // A device that cannot always seed still may once it has cards of its
+      // own, so an account used only in the browser gets a server copy. A
+      // device with nothing waits, so it cannot claim the empty server ahead
+      // of the device holding the real collection.
+      if (!this.canSeed && records.cards.length === 0) return { cardsApplied: false, waiting: true };
       const seeded = await remote.seed(records);
       await this.repository.markSynced(records.decks, records.cards, records.reviewEvents);
       await this.repository.setSyncMeta(this.userId, { epoch: seeded.epoch, cursor: seeded.cursor });

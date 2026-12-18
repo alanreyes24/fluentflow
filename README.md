@@ -108,10 +108,12 @@ Screen** to launch it full screen like an app.
 4. Generate a domain under **Settings → Networking**. If your Firebase API key
    is restricted by HTTP referrer, add that domain to the key's allowed list.
 
-**The first sync.** The server's collection is created once, from the
-installed desktop app: the first time it syncs with an empty database it
-uploads everything it has. Every other device (the browser, the phone, the
-development desktop) waits until then, and the first time it syncs afterwards
+**The first sync.** Each account's server collection is created once, by
+the first device to sync while the server has nothing for that account: the
+installed desktop app uploads whatever it has, and any other device (the
+browser, the phone, the development desktop) does so once it has at least one
+card, so an account used only in the browser still gets a server copy. A
+device with no cards waits, and the first time it syncs afterwards
 it replaces its own copy with the server's. From then on devices push their
 changes and pull everyone else's; when two edits to a card disagree, the
 newer one wins and the server hands its copy back to the device that lost.

@@ -275,7 +275,7 @@ export const en = {
   pendingChanges: '{count} pending',
   syncNow: 'Sync now',
   syncFailed: 'Sync failed',
-  waitingForDesktop: 'Waiting for the desktop app to upload',
+  waitingForCards: 'Syncs once you add a card',
   lastSynced: 'Last synced {time}',
 
   // Settings
@@ -658,7 +658,7 @@ const es: Strings = {
   pendingChanges: '{count} pendientes',
   syncNow: 'Sincronizar ahora',
   syncFailed: 'Error de sincronización',
-  waitingForDesktop: 'Esperando a que la app de escritorio suba los datos',
+  waitingForCards: 'Se sincroniza cuando añadas una tarjeta',
   lastSynced: 'Última sincronización: {time}',
 
   settings: 'Ajustes',
@@ -1026,7 +1026,7 @@ const bs: Strings = {
   pendingChanges: '{count} na čekanju',
   syncNow: 'Sinhronizuj sada',
   syncFailed: 'Sinhronizacija nije uspjela',
-  waitingForDesktop: 'Čeka se da desktop aplikacija pošalje podatke',
+  waitingForCards: 'Sinhronizacija počinje kad dodaš karticu',
   lastSynced: 'Zadnja sinhronizacija: {time}',
 
   settings: 'Postavke',

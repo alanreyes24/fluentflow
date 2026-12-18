@@ -233,9 +233,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const base = await syncBaseUrl();
         return base ? createSyncRemote(base) : null;
       },
-      // The server's collection was first created from the desktop app's
-      // progress, so only the installed desktop app may create it; every
-      // other device adopts what the server has.
+      // The installed desktop app may create the server's collection even
+      // when empty; any other device only once it has cards of its own.
       canSeed: isInstalledDesktopApp(),
       onStatus: setSync,
       onRemoteSettingsApplied: (settings) => {

@@ -152,17 +152,58 @@ async function studied(repository: Repository) {
 }
 
 describe('sync engine', () => {
-  it('a device that may not seed waits for the desktop app, and uploads nothing', async () => {
+  it('a device that may not seed waits while it has no cards, and uploads nothing', async () => {
     const server = new FakeServer();
     const device = await setup(server, false);
     try {
-      await studied(device.repository);
+      await device.repository.createDeck(USER, 'Spanish', 'es');
       await device.engine.start();
       expect(device.statuses.at(-1)?.state).toBe('waiting');
       expect(server.epoch).toBeNull();
-      expect(device.statuses.at(-1)?.pending).toBeGreaterThan(0);
+      expect(server.seeds).toBe(0);
     } finally {
       await device.close();
+    }
+  });
+
+  it('a browser-only account seeds the server once it has a card', async () => {
+    const server = new FakeServer();
+    const browser = await setup(server, false);
+    try {
+      const deck = await browser.repository.createDeck(USER, 'Spanish', 'es');
+      await browser.engine.start();
+      expect(browser.statuses.at(-1)?.state).toBe('waiting');
+
+      await browser.repository.addCard(USER, deck, 'hablar', 'to speak');
+      await browser.engine.sync();
+
+      expect(server.epoch).toBe('epoch-1');
+      expect(server.cards.size).toBe(1);
+      expect(server.decks.size).toBe(1);
+      expect(browser.statuses.at(-1)).toMatchObject({ state: 'idle', pending: 0 });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  it('a second device takes the collection a browser seeded, instead of seeding its own', async () => {
+    const server = new FakeServer();
+    const browser = await setup(server, false);
+    const laptop = await setup(server, false);
+    try {
+      await studied(browser.repository);
+      await browser.engine.start();
+
+      const other = await laptop.repository.createDeck(USER, 'Other', 'es');
+      await laptop.repository.addCard(USER, other, 'dormir', 'to sleep');
+      await laptop.engine.start();
+
+      expect(server.seeds).toBe(1);
+      const cards = await laptop.repository.listAllCards(USER);
+      expect(cards.map((c) => c.front).sort()).toEqual(['comer', 'hablar']);
+    } finally {
+      await browser.close();
+      await laptop.close();
     }
   });
 
