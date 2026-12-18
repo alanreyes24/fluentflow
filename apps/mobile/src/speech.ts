@@ -1,5 +1,6 @@
-import { useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import {
+  DEFAULT_OMNIVOICE_VOICE,
   DEFAULT_SPEECH_VOICE,
   audioMimeType,
   isOmniVoiceVoice,
@@ -8,7 +9,7 @@ import {
   type SpeechVoice,
   type TargetLanguage,
 } from '@fluentflow/core';
-import { fetchSpeech, naturalSpeechReachable, omniVoiceSupported } from './ai/desktop';
+import { fetchSpeech, naturalSpeechReachable, omniVoiceStatus, omniVoiceSupported } from './ai/desktop';
 
 export type NaturalVoice = SpeechVoice | OmniVoiceVoice;
 
@@ -65,6 +66,8 @@ const AUTO_READ_KEY = 'fluentflow.autoRead';
 const ENGINE_KEY = 'fluentflow.speechEngine';
 const NATURAL_VOICE_KEY = 'fluentflow.speechVoice';
 const AUDIO_OFF_DECKS_KEY = 'fluentflow.audioOffDecks';
+/** Set once a browser has been moved onto OmniVoice, so a later Gemini choice sticks. */
+const OMNIVOICE_DEFAULT_KEY = 'fluentflow.omniVoiceDefault';
 /** Object URLs kept for replay and prefetch; older ones are released. */
 const CLIP_LIMIT = 200;
 
@@ -328,7 +331,57 @@ export function setSpeechEngine(engine: SpeechEngine): void {
 export function naturalVoice(): NaturalVoice {
   const stored = readSetting(NATURAL_VOICE_KEY);
   if (isOmniVoiceVoice(stored)) return omniVoiceSupported() ? stored : DEFAULT_SPEECH_VOICE;
-  return isSpeechVoice(stored) ? stored : DEFAULT_SPEECH_VOICE;
+  if (isSpeechVoice(stored)) return stored;
+  return serverOmniVoice ? DEFAULT_OMNIVOICE_VOICE : DEFAULT_SPEECH_VOICE;
+}
+
+/**
+ * Whether the hosted server says OmniVoice is connected (web build only).
+ * Gemini's voices read Bosnian with an English accent, so where OmniVoice
+ * can be had it is the web build's default voice.
+ */
+let serverOmniVoice = false;
+
+/**
+ * Record what the hosted server says about OmniVoice. The first time a
+ * browser hears it is connected, a Gemini voice chosen before then is
+ * dropped as well, so that browser moves to OmniVoice; a Gemini voice chosen
+ * after that is kept.
+ */
+export function setServerOmniVoice(connected: boolean): void {
+  serverOmniVoice = connected;
+  if (!connected || readSetting(OMNIVOICE_DEFAULT_KEY) === 'true') return;
+  if (isSpeechVoice(readSetting(NATURAL_VOICE_KEY))) {
+    try {
+      globalThis.localStorage?.removeItem(NATURAL_VOICE_KEY);
+    } catch {
+      // Storage unavailable: the stored choice is not there to drop.
+    }
+  }
+  writeSetting(OMNIVOICE_DEFAULT_KEY, 'true');
+}
+
+/**
+ * Web build: ask the hosted server once whether OmniVoice is connected, and
+ * make it the default voice if so. The desktop shell reaches OmniVoice
+ * itself and keeps its own choice, so this does nothing there.
+ */
+export function useServerOmniVoiceDefault(signedIn: boolean, onChange?: () => void): void {
+  useEffect(() => {
+    if (!signedIn || !omniVoiceSupported()) return;
+    let active = true;
+    void omniVoiceStatus().then((status) => {
+      if (!active || status.editable) return;
+      const before = naturalVoice();
+      setServerOmniVoice(status.connected);
+      if (naturalVoice() !== before) onChange?.();
+    });
+    return () => {
+      active = false;
+    };
+    // onChange is a notification, not an input.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn]);
 }
 
 export function setNaturalVoice(voice: NaturalVoice): void {

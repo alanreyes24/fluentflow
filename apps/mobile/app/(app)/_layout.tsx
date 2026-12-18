@@ -3,7 +3,8 @@ import { Platform, StyleSheet, View } from 'react-native';
 import { Redirect, router, Stack } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useApp } from '../../src/state/app';
-import { useSpeechBackfill } from '../../src/state/speech-backfill';
+import { requestSpeechBackfill, useSpeechBackfill } from '../../src/state/speech-backfill';
+import { useServerOmniVoiceDefault } from '../../src/speech';
 import { subscribeToShellImports } from '../../src/desktop-import';
 import { BottomBar, TopBar } from '../../src/ui/BottomBar';
 import { TitleBar } from '../../src/ui/TitleBar';
@@ -37,6 +38,8 @@ export default function AppLayout() {
   // Audio for every card, kept up to date as cards are imported, added,
   // edited or synced in. Mounted here because this shell lives all session.
   useSpeechBackfill();
+  // On the web, OmniVoice is the default voice whenever the server has it.
+  useServerOmniVoiceDefault(Boolean(user), requestSpeechBackfill);
 
   // Escape is the desktop convention for leaving the current view. Keeping
   // this in the shell makes it work consistently on every route, including
