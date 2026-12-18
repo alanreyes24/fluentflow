@@ -473,16 +473,26 @@ export default function StudyScreen() {
     toastTimer.current = setTimeout(() => setToast(null), durationMs);
   }, []);
 
-  // When Gemini's daily limit is used up, cards are read by the device's own
-  // voice, which sounds noticeably worse. Say so once a session, so the
-  // drop in quality is not a mystery.
+  // When the natural voice cannot read a card (Gemini's daily limit is used
+  // up, or the OmniVoice machine is off), the device's own voice reads it,
+  // which sounds noticeably worse. Say so once a session, naming the voice
+  // that failed, so the drop in quality is not a mystery.
   const toldAboutFallback = useRef(false);
   useEffect(
     () =>
       onSpeechFallback((reason) => {
         if (toldAboutFallback.current) return;
         toldAboutFallback.current = true;
-        showToast(t(reason === 'daily-limit' ? 'readAloudFallbackDaily' : 'readAloudFallback'), 5000);
+        showToast(
+          t(
+            reason === 'daily-limit'
+              ? 'readAloudFallbackDaily'
+              : reason === 'omnivoice'
+                ? 'readAloudFallbackOmniVoice'
+                : 'readAloudFallback',
+          ),
+          5000,
+        );
       }),
     [showToast, t],
   );

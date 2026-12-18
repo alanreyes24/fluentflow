@@ -169,6 +169,7 @@ export function speak(text: string, language: TargetLanguage): boolean {
 
   if (naturalSpeechAvailable()) {
     const mine = generation;
+    const omniVoice = isOmniVoiceVoice(naturalVoice());
     clipUrl(trimmed, language)
       .then((url) => {
         if (mine !== generation) return;
@@ -180,7 +181,8 @@ export function speak(text: string, language: TargetLanguage): boolean {
         if (mine !== generation) return;
         console.warn('[fluentflow] natural read-aloud failed, using the system voice:', error);
         const message = error instanceof Error ? error.message : String(error);
-        for (const listener of fallbackListeners) listener(/daily/i.test(message) ? 'daily-limit' : 'error');
+        const reason: SpeechFallbackReason = omniVoice ? 'omnivoice' : /daily/i.test(message) ? 'daily-limit' : 'error';
+        for (const listener of fallbackListeners) listener(reason);
         speakWithSystemVoice(trimmed, language);
       });
     return true;
@@ -229,10 +231,11 @@ export function useCanSpeakExample(language: TargetLanguage | undefined, deckId?
   return system || (language !== undefined && examplesUseNaturalVoice(deckId));
 }
 
-export type SpeechFallbackReason = 'daily-limit' | 'error';
+/** Why a card fell back: Gemini's daily cap, OmniVoice out of reach, or any other Gemini failure. */
+export type SpeechFallbackReason = 'daily-limit' | 'omnivoice' | 'error';
 const fallbackListeners = new Set<(reason: SpeechFallbackReason) => void>();
 
-/** Hear about a card being read by the system voice because Gemini could not. */
+/** Hear about a card being read by the system voice because the natural voice could not. */
 export function onSpeechFallback(listener: (reason: SpeechFallbackReason) => void): () => void {
   fallbackListeners.add(listener);
   return () => {
