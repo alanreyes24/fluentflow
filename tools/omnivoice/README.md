@@ -55,19 +55,27 @@ many clips it has made and rejected, and whether it is paused (see below).
 
 ### Sharing the GPU
 
-OmniVoice steps aside for GPU work that matters more. While Ollama has a model
-loaded (`--ollama`, on by default), while a process whose command line contains
-a `--yield-to` text runs, and inside `--quiet` hours, it unloads its model and
-answers new clips with 503; the app then uses the device's own voice. The
-desktop here runs with:
+OmniVoice steps aside for GPU work that matters more. While someone is using
+the machine (`--idle-file`), while Ollama has a model loaded (`--ollama`, on by
+default), while a process whose command line contains a `--yield-to` text runs,
+and inside `--quiet` hours, it unloads its model and answers new clips with
+503; the app then uses the device's own voice. The desktop here runs with:
 
 ```
---idle-unload 86400 --quiet 02:50-04:30 --yield-to the-tech-digest\.venv
+--idle-unload 86400 --quiet 02:50-04:30 --yield-to the-tech-digest\.venv --idle-file idle.json --away-minutes 5
 ```
 
-which keeps the model loaded all day, except around the Tech Digest's 3 AM run
-(its Ollama models need nearly all of the 12 GB card) and whenever anything
-from that project's environment is running.
+so it only uses the GPU once nobody has touched the keyboard or mouse for 5
+minutes (games and everything else come first), never around the Tech
+Digest's 3 AM run (its Ollama models need nearly all of the 12 GB card), and
+never while anything from that project's environment is running.
+
+The server runs outside the signed-in session, where Windows does not report
+input, so `windows\report-idle.ps1` runs inside it and writes the idle time
+to `idle.json` every 3 seconds. Register it once with
+`windows\install-idle-task.ps1` ("FluentFlow OmniVoice idle", at logon, no
+window). Parsec input counts, since it arrives in that session. With no fresh
+report (nobody signed in), the idle rule does not apply.
 
 ## Keep it running (Windows)
 

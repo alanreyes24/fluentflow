@@ -15,9 +15,10 @@ The model is loaded on the first request and let go after a spell with no
 requests, so the GPU is free for other work (Ollama, games) in between.
 
 It also steps aside for other GPU work that matters more (see `GpuYield`):
-while Ollama has a model loaded, while a process named with `--yield-to`
-runs, and during `--quiet` hours, the model is unloaded and requests are
-refused with 503, which the app answers with the device's own voice.
+while someone is using the machine (`--idle-file`), while Ollama has a model
+loaded, while a process named with `--yield-to` runs, and during `--quiet`
+hours, the model is unloaded and requests are refused with 503, which the
+app answers with the device's own voice.
 """
 
 from __future__ import annotations
@@ -75,15 +76,30 @@ class GpuYield:
       for scheduled work that starts before it touches the GPU;
     - a process whose command line contains a `--yield-to` text is running
       (e.g. the pipeline's own folder name), caught before it loads a model;
-    - Ollama reports a model loaded, which covers anything else using it.
+    - Ollama reports a model loaded, which covers anything else using it;
+    - someone has used the keyboard or mouse in the last `away_s` seconds,
+      as `windows/report-idle.ps1` writes to `idle_file` from inside the
+      signed-in session (this server runs outside it, where Windows does not
+      say). So the GPU is left alone for games and anything else while the
+      owner is at the machine. With no recent report (nobody signed in, or
+      the reporter not running) this rule does not apply.
 
     Each check is cheap, and the answer is kept for a few seconds.
     """
 
-    def __init__(self, quiet: list[tuple[dt.time, dt.time]], processes: list[str], ollama_url: str | None):
+    def __init__(
+        self,
+        quiet: list[tuple[dt.time, dt.time]],
+        processes: list[str],
+        ollama_url: str | None,
+        idle_file: Path | None = None,
+        away_s: float = 300,
+    ):
         self.quiet = quiet
         self.processes = [text.lower() for text in processes]
         self.ollama_url = ollama_url
+        self.idle_file = idle_file
+        self.away_s = away_s
         self._checked_at = 0.0
         self._reason: str | None = None
 
@@ -101,6 +117,18 @@ class GpuYield:
         return self._reason
 
     def _check(self) -> str | None:
+        if self.idle_file:
+            try:
+                report = json.loads(self.idle_file.read_text(encoding="utf-8-sig"))
+                written = dt.datetime.fromisoformat(str(report["at"]).replace("Z", "+00:00"))
+                fresh = (dt.datetime.now(dt.timezone.utc) - written).total_seconds() < 60
+                idle = float(report["idleSeconds"])
+                if fresh and 0 <= idle < self.away_s:
+                    return f"someone is using this computer (last input {idle:.0f}s ago)"
+            except FileNotFoundError:
+                pass
+            except Exception:  # noqa: BLE001 - a bad report must not stop speech
+                log.debug("idle report unreadable", exc_info=True)
         clock = dt.datetime.now().time()
         for start, end in self.quiet:
             inside = start <= clock < end if start <= end else clock >= start or clock < end
@@ -296,7 +324,7 @@ class Engine:
 
     async def idle_watch(self) -> None:
         while True:
-            await asyncio.sleep(10)
+            await asyncio.sleep(3)
             await asyncio.to_thread(self.unload_if_idle)
 
 
@@ -423,6 +451,17 @@ def main() -> None:
         default="http://127.0.0.1:11434",
         help="leave the GPU alone while this Ollama has a model loaded; 'off' to ignore Ollama",
     )
+    parser.add_argument(
+        "--idle-file",
+        type=Path,
+        help="leave the GPU alone while this report (windows/report-idle.ps1) says the machine is in use",
+    )
+    parser.add_argument(
+        "--away-minutes",
+        type=float,
+        default=5,
+        help="with --idle-file, minutes without keyboard or mouse input before the GPU is used (default 5)",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -430,13 +469,24 @@ def main() -> None:
         quiet = [GpuYield.parse_window(window) for window in args.quiet]
     except ValueError:
         parser.error("--quiet takes HH:MM-HH:MM")
-    gpu_yield = GpuYield(quiet, args.yield_to, None if args.ollama == "off" else args.ollama.rstrip("/"))
+    idle_file = args.idle_file
+    if idle_file and not idle_file.is_absolute():
+        idle_file = Path(__file__).with_name(str(idle_file))
+    gpu_yield = GpuYield(
+        quiet,
+        args.yield_to,
+        None if args.ollama == "off" else args.ollama.rstrip("/"),
+        idle_file,
+        args.away_minutes * 60,
+    )
     engine = Engine(args.voices, args.batch_size, args.steps, args.idle_unload, args.device, gpu_yield)
     log.info(
-        "steps aside for: quiet %s, processes %s, ollama %s",
+        "steps aside for: quiet %s, processes %s, ollama %s, use within %s min (%s)",
         args.quiet or "none",
         args.yield_to or "none",
         gpu_yield.ollama_url or "off",
+        args.away_minutes,
+        idle_file or "no idle report",
     )
     if not engine.voices():
         parser.error(f"no voices in {args.voices}: add <voice>-<lang>.wav with a matching .txt transcript")
