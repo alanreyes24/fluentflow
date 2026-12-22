@@ -1,4 +1,4 @@
-import type { Card, Deck } from '@fluentflow/core';
+import { isCardDue, type Card, type Deck } from '@fluentflow/core';
 import type { Repository } from '../db/repository';
 
 /** Anki's learn-ahead limit: how early a learning card may be shown again. */
@@ -11,6 +11,26 @@ export const LEARN_AHEAD_MS = 20 * 60 * 1000;
 export function dueWithinSession(card: Pick<Card, 'phase' | 'nextReview'>, now: Date = new Date()): boolean {
   if (card.phase !== 'learning' && card.phase !== 'relearning') return false;
   return Date.parse(card.nextReview) - now.getTime() <= LEARN_AHEAD_MS;
+}
+
+/**
+ * The rest of a session once `answered` has been rated, in Anki's order.
+ *
+ * A learning card comes back as soon as its step is up, ahead of the reviews
+ * and new cards still waiting; at the end of a long queue a one-minute step
+ * would take the whole session. Steps still running wait at the end, soonest
+ * first, for when nothing else is left. The card just answered is not shown
+ * twice in a row while another card can go between.
+ */
+export function continueQueue(rest: readonly Card[], answered: Card, now: Date = new Date()): Card[] {
+  const cards = dueWithinSession(answered, now) ? [...rest, answered] : [...rest];
+  const onSteps = (card: Card) => card.phase === 'learning' || card.phase === 'relearning';
+  const soonest = (a: Card, b: Card) => Date.parse(a.nextReview) - Date.parse(b.nextReview);
+  const ready = cards.filter((card) => onSteps(card) && isCardDue(card, now)).sort(soonest);
+  const running = cards.filter((card) => onSteps(card) && !isCardDue(card, now)).sort(soonest);
+  const next = [...ready, ...cards.filter((card) => !onSteps(card)), ...running];
+  if (next.length > 1 && next[0]!.id === answered.id) [next[0], next[1]] = [next[1]!, next[0]!];
+  return next;
 }
 
 /**

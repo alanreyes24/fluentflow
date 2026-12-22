@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import {
   CARD_SCHEDULE_FIELDS,
   EMPTY_RATING_COUNTS,
+  FSRS_DEFAULT_PARAMETERS,
   RATING_NAMES,
   SETTING_KEYS,
   addCollectionDays,
@@ -90,7 +91,7 @@ export interface StudyStats {
 /** What the home screen shows; see {@link Repository.homeOverview}. */
 export interface HomeOverview {
   /** By deck id. `due` is what today's study queue holds, after daily limits. */
-  progress: Record<string, DeckProgress & Pick<StudyQueue, 'pendingLearning' | 'nextLearningAt'>>;
+  progress: Record<string, DeckProgress & Pick<StudyQueue, 'pendingLearning' | 'nextLearningAt' | 'overLimit'>>;
   /** Every day with at least one review, oldest first. */
   days: StudyDay[];
   forecast: DayCount[];
@@ -395,9 +396,16 @@ export class Repository {
    * Only the schedule is written. The caller's copy can be older than the
    * stored card (examples that arrived while it was on screen, an edit synced
    * from another device), and saving it whole would put the old content back.
+   * For the same reason the answer builds on the stored schedule: a memory
+   * state refitted while the card was on screen must not be undone by it.
    */
-  async rateCard(card: Card, rating: RatingName, now: Date = new Date()): Promise<Card> {
-    const [deck, settings] = await Promise.all([this.getDeck(card.deckId), this.getSettings(card.userId)]);
+  async rateCard(shown: Card, rating: RatingName, now: Date = new Date()): Promise<Card> {
+    const [stored, deck, settings] = await Promise.all([
+      this.getCard(shown.id),
+      this.getDeck(shown.deckId),
+      this.getSettings(shown.userId),
+    ]);
+    const card = stored ?? shown;
     const scheduling = deckScheduling(deck);
     const reviewed = reviewCard(card, rating, {
       now,
@@ -474,13 +482,28 @@ export class Repository {
   }
 
   /**
+   * Repair cards whose memory state is not what their own answers give.
+   *
+   * A device that rated a card before new weights reached it, or two devices
+   * that rated it at once, leave a state built on the wrong base. The review
+   * log has every answer, so replaying it puts the state right. Due dates stay.
+   */
+  async repairFsrsMemory(userId: string): Promise<number> {
+    const parameters = (await this.getSettings(userId)).fsrs?.value.parameters ?? FSRS_DEFAULT_PARAMETERS;
+    return this.recomputeFsrsMemory(userId, parameters, MEMORY_TOLERANCE);
+  }
+
+  /**
    * Replay every card with a complete logged history under new FSRS weights,
    * as Anki does after optimizing. Due dates stay; only the memory state the
-   * next answer builds on changes. Returns how many cards changed.
+   * next answer builds on changes. Cards already within `tolerance` (a share
+   * of the replayed value) are left alone, and so are SM-2 decks, whose
+   * answers do not keep a memory state. Returns how many cards changed.
    */
-  async recomputeFsrsMemory(userId: string, parameters: readonly number[]): Promise<number> {
+  async recomputeFsrsMemory(userId: string, parameters: readonly number[], tolerance = 0): Promise<number> {
     const rows = await this.db.getAllAsync<CardRow>(
-      `SELECT * FROM cards WHERE userId = ? AND deleted = 0 AND phase != 'new'`,
+      `SELECT * FROM cards WHERE userId = ?1 AND deleted = 0 AND phase != 'new'
+         AND deckId NOT IN (SELECT id FROM decks WHERE userId = ?1 AND scheduler = 'sm2')`,
       userId,
     );
     const events = await this.db.getAllAsync<{ cardId: string; rating: string; reviewedAt: string }>(
@@ -508,7 +531,9 @@ export class Repository {
         parameters,
       );
       if (!memory) continue;
-      if (memory.stability === card.stability && memory.difficulty === card.difficulty) continue;
+      if (isClose(card.stability, memory.stability, tolerance) && isClose(card.difficulty, memory.difficulty, tolerance)) {
+        continue;
+      }
       changed.push(touchDerived({ ...card, ...memory }));
     }
     if (changed.length > 0) await this.saveCards(changed);
@@ -717,6 +742,7 @@ export class Repository {
         due: queue.cards.length,
         pendingLearning: queue.pendingLearning,
         nextLearningAt: queue.nextLearningAt,
+        overLimit: queue.overLimit,
       };
     }
     return { progress, days, forecast: forecast(cards, { days: 14, now }) };
@@ -1637,6 +1663,18 @@ function countsAsReview(row: ReviewCountRow): boolean {
 
 function ratingName(value: string): RatingName | undefined {
   return value === 'again' || value === 'hard' || value === 'good' || value === 'easy' ? value : undefined;
+}
+
+/**
+ * How far a card's memory state may sit from its replayed history before it is
+ * repaired. Devices in different time zones can count a day differently; this
+ * keeps rounding from rewriting cards for nothing.
+ */
+const MEMORY_TOLERANCE = 0.01;
+
+function isClose(value: number | undefined, target: number | undefined, tolerance: number): boolean {
+  if (value === undefined || target === undefined) return value === target;
+  return Math.abs(value - target) <= Math.abs(target) * tolerance;
 }
 
 function finiteOrNull(value: number | undefined): number | null {

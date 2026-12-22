@@ -928,6 +928,8 @@ export interface StudyQueue {
   new: number;
   /** Learning/relearning cards whose next-step timer has not elapsed yet. */
   pendingLearning: number;
+  /** Due reviews today's review limit holds back. */
+  overLimit: number;
   /** Earliest pending learning step, when one exists. */
   nextLearningAt?: IsoDate;
 }
@@ -964,7 +966,8 @@ export function buildStudyQueue(cards: readonly Card[], options: StudyQueueOptio
   const reviewAllowance = options.maxReviewsPerDay === null
     ? Number.MAX_SAFE_INTEGER
     : Math.max(0, (options.maxReviewsPerDay ?? 50) - (options.reviewsAnsweredToday ?? 0));
-  const reviewCards = [...interdayLearning, ...reviews].slice(0, reviewAllowance);
+  const dueReviews = [...interdayLearning, ...reviews];
+  const reviewCards = dueReviews.slice(0, reviewAllowance);
   const newAllowance = options.newCardsPerDay === null
     ? Number.MAX_SAFE_INTEGER
     : Math.max(0, (options.newCardsPerDay ?? 20) - (options.newCardsIntroducedToday ?? 0));
@@ -977,6 +980,7 @@ export function buildStudyQueue(cards: readonly Card[], options: StudyQueueOptio
     review: result.filter((card) => card.phase === 'review').length,
     new: result.filter((card) => (card.phase ?? 'new') === 'new').length,
     pendingLearning: pendingLearningCards.length,
+    overLimit: dueReviews.length - reviewCards.length,
     ...(pendingLearningCards[0] ? { nextLearningAt: pendingLearningCards[0].nextReview } : {}),
   };
 }

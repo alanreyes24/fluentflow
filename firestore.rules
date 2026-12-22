@@ -27,7 +27,7 @@ service cloud.firestore {
         && deck.id is string && deck.id.size() > 0 && deck.id.size() <= 200
         && deck.name is string && deck.name.size() > 0 && deck.name.size() <= 200
         && deck.language in ['es', 'bs']
-        && (!('newCardsPerDay' in deck) || deck.newCardsPerDay == null || (deck.newCardsPerDay is int && deck.newCardsPerDay >= 1))
+        && (!('newCardsPerDay' in deck) || deck.newCardsPerDay == null || (deck.newCardsPerDay is int && deck.newCardsPerDay >= 0))
         && (!('maxReviewsPerDay' in deck) || deck.maxReviewsPerDay == null || (deck.maxReviewsPerDay is int && deck.maxReviewsPerDay >= 1))
         && deck.cardCount is int && deck.cardCount >= 0
         && isIsoTimestamp(deck.lastModified);

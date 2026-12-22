@@ -18,7 +18,7 @@ import {
 import { useI18n } from '../../../src/i18n';
 import { normalizeCardFront, normalizedFrontFrom } from '../../../src/ai/card-fronts';
 import { useApp } from '../../../src/state/app';
-import { dueWithinSession, reconcileStudyQueue } from '../../../src/state/study-session';
+import { continueQueue, reconcileStudyQueue } from '../../../src/state/study-session';
 import type { ExampleResult } from '../../../src/ai/service';
 import { lookUpMeanings, lookupSources } from '../../../src/ai/desktop';
 import {
@@ -341,9 +341,12 @@ export default function StudyScreen() {
         setToolsOpen(false);
         setEditing(false);
         setEditError(null);
-        // A card whose next step lands inside the learn-ahead window goes back
-        // on the end of the queue; anything further out is done for today.
-        if (dueWithinSession(answered)) setQueue((current) => [...current, answered]);
+        // A card whose next step lands inside the learn-ahead window stays in
+        // the session, and any card whose step is up by now is shown next.
+        setQueue((current) => [
+          ...current.slice(0, index + 1),
+          ...continueQueue(current.slice(index + 1), answered),
+        ]);
         setIndex((current) => current + 1);
         // Deck totals are background work: the next card is already ready for
         // input, so do not keep its rating locked while every deck is queried.

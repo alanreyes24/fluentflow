@@ -30,6 +30,8 @@ socket and answers without touching the window:
 npm run cli -- status    # account, sync state, what is waiting to upload
 npm run cli -- sync      # sync now
 npm run cli -- decks     # due counts, card states, streak
+npm run cli -- limits "Spanish" --reviews 100 --new 0
+                         # show or set a deck's daily limits
 npm run cli -- logs      # recent console output (--errors, --warnings, -n 50)
 npm run cli -- reload    # reload the window
 npm run cli -- app       # shell version, web build, data folder

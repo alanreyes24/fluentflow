@@ -113,6 +113,7 @@ describe('Repository', () => {
         due: queue.cards.length,
         pendingLearning: queue.pendingLearning,
         nextLearningAt: queue.nextLearningAt,
+        overLimit: queue.overLimit,
       });
     }
   });
@@ -604,6 +605,39 @@ describe('Repository', () => {
     expect(recomputed?.stability).toBeCloseTo(5, 3);
     expect(recomputed?.dueDay).toBe(card.dueDay);
     expect(await repository.recomputeFsrsMemory('u1', weights)).toBe(0);
+  });
+
+  it('repairs a memory state its history contradicts, once, without moving the due date', async () => {
+    const { repository } = context;
+    const deck = await repository.createDeck('u1', 'Spanish', 'es');
+    let card = await repository.addCard('u1', deck, 'hablar', 'to speak');
+    card = await repository.rateCard(card, 'easy', new Date(Date.now() - 9 * 86_400_000));
+    card = await repository.rateCard(card, 'good');
+    const right = card.stability!;
+    expect(await repository.repairFsrsMemory('u1')).toBe(0);
+
+    await repository.updateCard(card, { stability: right * 0.6 });
+    expect(await repository.repairFsrsMemory('u1')).toBe(1);
+    const repaired = await repository.getCard(card.id);
+    expect(repaired?.stability).toBeCloseTo(right, 6);
+    expect(repaired?.dueDay).toBe(card.dueDay);
+    expect(await repository.repairFsrsMemory('u1')).toBe(0);
+
+    // SM-2 answers leave the memory state behind, so there it is no fault.
+    await repository.updateCard(card, { stability: right * 0.6 });
+    await repository.saveDecks([{ ...deck, scheduler: 'sm2' }]);
+    expect(await repository.repairFsrsMemory('u1')).toBe(0);
+  });
+
+  it('builds an answer on the stored schedule, not the copy that was on screen', async () => {
+    const { repository } = context;
+    const deck = await repository.createDeck('u1', 'Spanish', 'es');
+    const card = await repository.addCard('u1', deck, 'hablar', 'to speak');
+    const shown = await repository.rateCard(card, 'easy', new Date(Date.now() - 9 * 86_400_000));
+    await repository.updateCard(shown, { stability: 40 });
+
+    const answered = await repository.rateCard(shown, 'good');
+    expect(answered.stability).toBeGreaterThan(40);
   });
 
   it('schedules with the account\'s fitted FSRS weights', async () => {

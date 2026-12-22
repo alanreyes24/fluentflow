@@ -313,7 +313,7 @@ function Numbers({
   );
 }
 
-type DeckStudyProgress = DeckProgress & Pick<StudyQueue, 'pendingLearning' | 'nextLearningAt'>;
+type DeckStudyProgress = DeckProgress & Pick<StudyQueue, 'pendingLearning' | 'nextLearningAt' | 'overLimit'>;
 
 /**
  * One deck, read across: which language, its name, how far along it is, what
@@ -367,6 +367,9 @@ function DeckRow({ deck, progress, wide }: { deck: Deck; progress?: DeckStudyPro
               <Legend color={theme.colors.statusNew}>{t('statusNew')} {progress.new}</Legend>
               <Legend color={theme.colors.statusLearning}>{t('statusLearning')} {progress.learning}</Legend>
               <Legend color={theme.colors.statusMastered}>{t('statusMastered')} {progress.mastered}</Legend>
+              {progress.overLimit > 0 ? (
+                <Label variant="caption" tone="muted">{t('overLimit', { count: progress.overLimit })}</Label>
+              ) : null}
             </>
           ) : (
             <Label variant="caption" tone="faint">{t('cardCount', { count: deck.cardCount })}</Label>

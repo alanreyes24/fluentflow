@@ -147,7 +147,7 @@ function parseDeck(value: unknown, userId: string, path: string): Deck {
     newCardsPerDay:
       raw.newCardsPerDay === null
         ? null
-        : integer(raw.newCardsPerDay ?? 20, `${path}.newCardsPerDay`, 1),
+        : integer(raw.newCardsPerDay ?? 20, `${path}.newCardsPerDay`, 0),
     maxReviewsPerDay:
       raw.maxReviewsPerDay === null
         ? null

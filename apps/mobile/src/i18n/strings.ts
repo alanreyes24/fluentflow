@@ -42,6 +42,7 @@ export const en = {
   noDecksHint: 'Create a deck, paste a word list, or import one from Anki.',
   cardCount: '{count} cards',
   dueCount: '{count} due',
+  overLimit: '{count} over the daily limit',
 
   // Cards
   cards: 'Cards',
@@ -91,7 +92,7 @@ export const en = {
   edit: 'Edit',
   noCardsYet: 'This deck has no cards yet.',
   newCardsPerDay: 'New cards per day',
-  newCardsPerDayHint: 'How many untouched cards this deck can introduce today.',
+  newCardsPerDayHint: 'How many untouched cards this deck can introduce today. 0 pauses new cards.',
   maxReviewsPerDay: 'Maximum reviews per day',
   maxReviewsPerDayHint: 'How many due review cards this deck can show today.',
   scheduler: 'Scheduler',
@@ -436,6 +437,7 @@ const es: Strings = {
   noDecksHint: 'Crea un mazo, pega una lista de palabras o importa uno de Anki.',
   cardCount: '{count} tarjetas',
   dueCount: '{count} pendientes',
+  overLimit: '{count} por encima del límite diario',
 
   cards: 'Tarjetas',
   addCard: 'Añadir tarjeta',
@@ -484,7 +486,7 @@ const es: Strings = {
   edit: 'Editar',
   noCardsYet: 'Este mazo aún no tiene tarjetas.',
   newCardsPerDay: 'Tarjetas nuevas por día',
-  newCardsPerDayHint: 'Cuántas tarjetas sin estudiar puede introducir este mazo hoy.',
+  newCardsPerDayHint: 'Cuántas tarjetas sin estudiar puede introducir este mazo hoy. 0 pausa las nuevas.',
   maxReviewsPerDay: 'Máximo de repasos por día',
   maxReviewsPerDayHint: 'Cuántas tarjetas de repaso pendientes puede mostrar este mazo hoy.',
   scheduler: 'Programador',
@@ -809,6 +811,7 @@ const bs: Strings = {
   noDecksHint: 'Napravite špil, zalijepite listu riječi ili uvezite jedan iz Ankija.',
   cardCount: '{count} kartica',
   dueCount: '{count} na redu',
+  overLimit: '{count} iznad dnevnog limita',
 
   cards: 'Kartice',
   addCard: 'Dodaj karticu',
@@ -857,7 +860,7 @@ const bs: Strings = {
   edit: 'Uredi',
   noCardsYet: 'Ovaj špil još nema kartica.',
   newCardsPerDay: 'Nove kartice dnevno',
-  newCardsPerDayHint: 'Koliko neobrađenih kartica ovaj špil može uvesti danas.',
+  newCardsPerDayHint: 'Koliko neobrađenih kartica ovaj špil može uvesti danas. 0 pauzira nove kartice.',
   maxReviewsPerDay: 'Najviše ponavljanja dnevno',
   maxReviewsPerDayHint: 'Koliko dospjelih kartica za ponavljanje ovaj špil može prikazati danas.',
   scheduler: 'Algoritam ponavljanja',

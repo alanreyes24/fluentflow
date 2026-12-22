@@ -58,6 +58,31 @@ describe('desktop control', () => {
     }
   });
 
+  it('sets a deck\'s daily limits, pausing new cards at 0, and refuses bad ones', async () => {
+    const { repository, close } = await createTestRepository();
+    try {
+      const deck = await repository.createDeck(USER.id, 'Spanish', 'es');
+      await repository.addCard(USER.id, deck, 'hablar', 'to speak');
+      const runSync = jest.fn(async () => IDLE);
+      const handle = createControlHandler(() => ({
+        repository, user: USER, cloudAvailable: true, decks: [deck], sync: IDLE, runSync,
+      }));
+      await expect(handle('limits', { deck: 'Spanish', new: -1 })).rejects.toThrow(/--new/);
+      await expect(handle('limits', { deck: 'Spanish', reviews: 0 })).rejects.toThrow(/--reviews/);
+      await expect(handle('limits', { deck: 'French' })).rejects.toThrow(/No deck/);
+      expect(runSync).not.toHaveBeenCalled();
+
+      expect(await handle('limits', { deck: 'Spanish', new: 0, reviews: 100 }))
+        .toEqual({ deck: 'Spanish', newCardsPerDay: 0, maxReviewsPerDay: 100 });
+      const saved = (await repository.getDeck(deck.id))!;
+      expect(saved).toMatchObject({ newCardsPerDay: 0, maxReviewsPerDay: 100 });
+      expect(await repository.dueCards(deck.id, new Date(), 200, saved.newCardsPerDay, saved.maxReviewsPerDay)).toEqual([]);
+      expect(runSync).toHaveBeenCalledTimes(1);
+    } finally {
+      await close();
+    }
+  });
+
   it('refuses commands it does not know, and a sync with no engine says why', async () => {
     const context: ControlContext = {
       repository: null,

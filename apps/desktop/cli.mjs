@@ -5,6 +5,8 @@
  *   npm run cli -- status          who is signed in, sync state, what is queued to upload
  *   npm run cli -- sync            sync now and report what went up
  *   npm run cli -- decks           each deck's due count and card states, and the streak
+ *   npm run cli -- limits "Spanish" [--reviews 100] [--new 0]
+ *                                  show or set a deck's daily limits (or "unlimited")
  *   npm run cli -- logs [-n 50] [--errors | --warnings]
  *                                  the page's recent console output
  *   npm run cli -- reload          reload the window (picks up a refreshed web build)
@@ -30,7 +32,7 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const { controlSocketPath, sendControlRequest } = require('./src/control.js');
 
-const COMMANDS = ['status', 'sync', 'decks', 'logs', 'reload', 'app', 'examples', 'omnivoice', 'ping'];
+const COMMANDS = ['status', 'sync', 'decks', 'limits', 'logs', 'reload', 'app', 'examples', 'omnivoice', 'ping'];
 
 const argv = process.argv.slice(2);
 const json = argv.includes('--json');
@@ -60,6 +62,7 @@ try {
 
 async function commandArgs() {
   if (command === 'examples') return examplesArgs();
+  if (command === 'limits') return limitsArgs();
   if (command === 'omnivoice') return omniVoiceArgs();
   if (command !== 'logs') return {};
   const index = argv.findIndex((arg) => arg === '-n' || arg === '--limit');
@@ -78,6 +81,22 @@ async function omniVoiceArgs() {
     for await (const chunk of process.stdin) input += chunk;
     args.token = input.trim();
   }
+  return args;
+}
+
+/** `limits <deck> [--new <n>] [--reviews <n>]`; "unlimited" lifts a limit. */
+function limitsArgs() {
+  const rest = argv.slice(argv.indexOf(command) + 1);
+  const args = {};
+  const words = [];
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+    if (arg === '--new' || arg === '--reviews') {
+      const value = rest[++i];
+      args[arg.slice(2)] = value === 'unlimited' ? null : /^\d+$/.test(value ?? '') ? Number(value) : String(value);
+    } else if (!arg.startsWith('--')) words.push(arg);
+  }
+  args.deck = words.join(' ');
   return args;
 }
 
@@ -139,6 +158,9 @@ function print(name, result) {
       return;
     case 'decks':
       return printDecks(result);
+    case 'limits':
+      console.log(`${result.deck}: ${result.newCardsPerDay ?? 'unlimited'} new, ${result.maxReviewsPerDay ?? 'unlimited'} reviews per day`);
+      return;
     case 'logs':
       if (result.length === 0) console.log('No console output yet.');
       for (const line of result) {
@@ -211,11 +233,12 @@ function printDecks(result) {
     deck.name,
     deck.language,
     String(deck.due),
+    String(deck.overLimit ?? '-'),
     String(deck.new),
     String(deck.learning),
     String(deck.mastered),
   ]);
-  const header = ['Deck', 'Lang', 'Due', 'New', 'Learning', 'Mastered'];
+  const header = ['Deck', 'Lang', 'Due', 'Over limit', 'New', 'Learning', 'Mastered'];
   const widths = header.map((title, column) => Math.max(title.length, ...rows.map((row) => row[column].length)));
   const line = (cells) => cells.map((cell, column) => (column === 0 ? cell.padEnd(widths[column]) : cell.padStart(widths[column]))).join('  ');
   console.log(line(header));
@@ -238,6 +261,8 @@ function printHelp() {
   npm run cli -- status     account, sync state, what is waiting to upload
   npm run cli -- sync       sync now
   npm run cli -- decks      due counts, card states and the streak
+  npm run cli -- limits "Spanish" [--reviews 100] [--new 0]
+                            show or set a deck's daily limits
   npm run cli -- logs       recent console output  [-n 50] [--errors | --warnings]
   npm run cli -- reload     reload the window
   npm run cli -- app        shell version, web build and data folder

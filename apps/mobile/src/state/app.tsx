@@ -261,6 +261,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       // as it gets: cards with a complete history are replayed rather than
       // converted from SM-2. Idempotent, so it only does work once.
       .then(() => convertToFsrs(repository, user.id, () => void engine.sync()))
+      .then(() => repairMemory(repository, user.id, () => void engine.sync()))
       .then(refreshDecks)
       // Last, and in the background: fitting takes a few seconds, and only
       // does anything once the review history has grown enough.
@@ -621,5 +622,18 @@ async function convertToFsrs(repository: Repository, userId: string, sync: () =>
     }
   } catch (cause) {
     console.warn('[fluentflow] FSRS conversion skipped:', cause);
+  }
+}
+
+/** Put right any card whose memory state its review history contradicts. */
+async function repairMemory(repository: Repository, userId: string, sync: () => void): Promise<void> {
+  try {
+    const repaired = await repository.repairFsrsMemory(userId);
+    if (repaired > 0) {
+      console.info(`[fluentflow] repaired the FSRS memory of ${repaired} card(s)`);
+      sync();
+    }
+  } catch (cause) {
+    console.warn('[fluentflow] FSRS memory repair skipped:', cause);
   }
 }
