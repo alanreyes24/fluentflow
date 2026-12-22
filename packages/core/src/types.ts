@@ -83,14 +83,22 @@ export interface Card {
   nextReview: IsoDate;
   status: CardStatus;
   lastModified: IsoDate;
+  /**
+   * When each half of the card last changed: its schedule (what an answer
+   * writes) and everything else. They let an edit on one device and a review
+   * on another both survive a sync; see `resolveCardConflict`. Absent on
+   * records from builds that predate them.
+   */
+  contentModified?: IsoDate;
+  scheduleModified?: IsoDate;
   syncStatus: SyncStatus;
   /** Soft-delete marker so deletions can propagate through last-write-wins. */
   deleted?: boolean;
 }
 
 /**
- * Immutable review history entry. Cards use last-write-wins because there is
- * one current state per card; reviews are events and must instead be merged by
+ * Immutable review history entry. Cards are last-write-wins (schedule and
+ * content separately) because there is one current state per card; reviews are events and must instead be merged by
  * their unique id so studying on two devices never loses statistics.
  */
 export interface ReviewEvent {

@@ -118,6 +118,28 @@ for (const [name, create] of implementations) {
       assert.equal((await store.pull('undo', epoch)).reviewEvents[0]!.undone, true);
     });
 
+    test('a card keeps the newer schedule and the newer content, whichever device sent them', async () => {
+      const t = (hour: number) => `2024-09-03T${hour}:00:00.000Z`;
+      const base = card({ userId: 'halves', contentModified: t(10), scheduleModified: t(10) });
+      const { epoch, cursor } = await store.seed('halves', { ...empty, cards: [base] });
+      const reviewed = { ...base, interval: 8, repetitions: 2, scheduleModified: t(11), lastModified: t(11) };
+      const starred = { ...base, starred: true, contentModified: t(12), lastModified: t(12) };
+      await store.push('halves', epoch, { ...empty, cards: [reviewed] });
+      const first = await store.push('halves', epoch, { ...empty, cards: [starred] });
+      assert.deepEqual(first.rejected.cards, []);
+
+      const pulled = await store.pull('halves', epoch, cursor);
+      const merged = pulled.cards[0]!;
+      assert.equal(merged.starred, true);
+      assert.equal(merged.interval, 8);
+      assert.deepEqual([merged.contentModified, merged.scheduleModified, merged.lastModified], [t(12), t(11), t(12)]);
+
+      // A retry of either old copy changes nothing.
+      await store.push('halves', epoch, { ...empty, cards: [reviewed] });
+      await store.push('halves', epoch, { ...empty, cards: [starred] });
+      assert.equal((await store.pull('halves', epoch)).cursor, pulled.cursor);
+    });
+
     test('server values are kept by name and replaced on write', async () => {
       assert.equal(await store.getServerValue('omnivoice.address'), null);
       await store.setServerValue('omnivoice.address', 'https://one.example');

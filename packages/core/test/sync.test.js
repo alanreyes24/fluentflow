@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   planMerge,
+  resolveCardConflict,
   resolveConflict,
+  touchDerived,
   pendingUploads,
   touch,
   softDelete,
@@ -188,4 +190,45 @@ test('two devices reviewing the same card converge on the later review', () => {
   assert.equal(plan.merged[0].interval, 0, 'the later "again" wins');
   assert.deepEqual(plan.applyLocally.map((r) => r.id), [original.id]);
   assert.deepEqual(plan.pushRemote, []);
+});
+
+const T = (minute) => `2026-01-01T10:${String(minute).padStart(2, '0')}:00.000Z`;
+const stamped = (overrides = {}) => ({
+  id: 'c', front: 'a', back: 'b', interval: 1, repetitions: 1, syncStatus: 'pending',
+  contentModified: T(0), scheduleModified: T(0), lastModified: T(0), ...overrides,
+});
+
+test('resolveCardConflict gives the same answer in either order', () => {
+  const copies = [
+    stamped(),
+    stamped({ interval: 8, scheduleModified: T(1), lastModified: T(1) }),
+    stamped({ back: 'x', contentModified: T(2), lastModified: T(2) }),
+    stamped({ back: 'y', contentModified: T(2), lastModified: T(2) }),
+    stamped({ interval: 3, contentModified: undefined, scheduleModified: undefined, lastModified: T(3) }),
+  ];
+  for (const a of copies) {
+    for (const b of copies) {
+      assert.deepEqual(resolveCardConflict(a, b).record, resolveCardConflict(b, a).record);
+    }
+  }
+});
+
+test('a card without separate times is newest as a whole, as before', () => {
+  const old = { ...stamped({ back: 'old build', interval: 5, lastModified: T(5) }) };
+  delete old.contentModified;
+  delete old.scheduleModified;
+  const reviewed = stamped({ interval: 8, scheduleModified: T(1), lastModified: T(1) });
+  assert.equal(resolveCardConflict(old, reviewed).record, old);
+  assert.equal(resolveCardConflict(reviewed, old).winner, 'remote');
+  // A write that moved only `lastModified` counts as changing both halves too.
+  const unattributed = stamped({ back: 'z', interval: 4, lastModified: T(6) });
+  assert.equal(resolveCardConflict(unattributed, reviewed).record, unattributed);
+});
+
+test('touchDerived beats its own starting copy and nothing newer', () => {
+  const base = stamped();
+  const derived = touchDerived({ ...base, stability: 9 });
+  assert.equal(resolveCardConflict(derived, base).record, derived);
+  const reviewed = stamped({ interval: 8, scheduleModified: T(1), lastModified: T(1) });
+  assert.equal(resolveCardConflict(derived, reviewed).record.stability, undefined);
 });

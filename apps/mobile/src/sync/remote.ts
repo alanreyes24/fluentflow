@@ -48,6 +48,7 @@ export class EpochMismatchError extends Error {
 export interface SyncRemote {
   state(): Promise<{ epoch: string | null }>;
   seed(records: SyncRecords, replaceEpoch?: string | null): Promise<{ epoch: string; cursor: string; invalid?: InvalidRecord[] }>;
+  /** Send one batch; see {@link pushBatches}. */
   push(epoch: string, records: SyncRecords): Promise<PushResult>;
   pull(epoch: string, since?: string): Promise<SyncChanges>;
   /** The account's settings as the server holds them. */
@@ -86,7 +87,7 @@ export async function syncBaseUrl(): Promise<string | null> {
 
 /**
  * Pushes are sent in slices so a large import never meets the server's
- * per-request cap (and one failed request does not resend everything).
+ * per-request cap, and what was sent before a failed request stays sent.
  */
 export const PUSH_BATCH = 1000;
 
@@ -109,11 +110,20 @@ export class SyncTimeoutError extends Error {
 
 export function createSyncRemote(
   baseUrl: string,
-  options: { timeoutMs?: number; fetch?: typeof fetch; idToken?: () => Promise<string | null | undefined> } = {},
+  options: {
+    timeoutMs?: number;
+    fetch?: typeof fetch;
+    /**
+     * The account this remote is for. A request is refused once someone else is
+     * signed in, so one account's cycle never runs against another's collection.
+     */
+    userId?: string;
+    idToken?: (userId?: string) => Promise<string | null | undefined>;
+  } = {},
 ): SyncRemote {
   const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const send = options.fetch ?? ((input, init) => fetch(input, init));
-  const idToken = options.idToken ?? (async () => authApi()?.idToken());
+  const idToken = options.idToken ?? (async (userId?: string) => authApi()?.idToken(userId));
 
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const controller = new AbortController();
@@ -128,7 +138,7 @@ export function createSyncRemote(
     });
 
     const attempt = async (): Promise<T> => {
-      const token = await idToken();
+      const token = await idToken(options.userId);
       if (!token) throw new Error('Sign in to sync.');
       const response = await send(`${baseUrl}${path}`, {
         ...init,
@@ -173,25 +183,14 @@ export function createSyncRemote(
       }),
 
     async push(epoch, records) {
-      const rejected: PushResult['rejected'] = { decks: [], cards: [] };
-      const invalid: InvalidRecord[] = [];
-      // Decks first, so a pulled card never arrives on another device before
-      // the deck it belongs to.
-      const slices = [
-        ...slice(records.decks).map((decks) => ({ decks, cards: [], reviewEvents: [] })),
-        ...slice(records.cards).map((cards) => ({ decks: [], cards, reviewEvents: [] })),
-        ...slice(records.reviewEvents).map((reviewEvents) => ({ decks: [], cards: [], reviewEvents })),
-      ];
-      for (const part of slices) {
-        const result = await request<PushResult>('/api/sync/push', {
-          method: 'POST',
-          body: JSON.stringify({ epoch, ...toWire(part), partial: true }),
-        });
-        rejected.decks.push(...result.rejected.decks);
-        rejected.cards.push(...result.rejected.cards.map(normalizeCard));
-        invalid.push(...(result.invalid ?? []));
-      }
-      return { rejected, invalid };
+      const { rejected, invalid } = await request<PushResult>('/api/sync/push', {
+        method: 'POST',
+        body: JSON.stringify({ epoch, ...toWire(records), partial: true }),
+      });
+      return {
+        rejected: { decks: rejected.decks, cards: rejected.cards.map(normalizeCard) },
+        invalid: invalid ?? [],
+      };
     },
 
     async pull(epoch, since) {
@@ -212,6 +211,18 @@ export function createSyncRemote(
       return result.settings ?? {};
     },
   };
+}
+
+/**
+ * Split an upload into requests. Decks first, so a pulled card never arrives
+ * on another device before the deck it belongs to.
+ */
+export function pushBatches(records: SyncRecords): SyncRecords[] {
+  return [
+    ...slice(records.decks).map((decks) => ({ decks, cards: [], reviewEvents: [] })),
+    ...slice(records.cards).map((cards) => ({ decks: [], cards, reviewEvents: [] })),
+    ...slice(records.reviewEvents).map((reviewEvents) => ({ decks: [], cards: [], reviewEvents })),
+  ];
 }
 
 function slice<T>(items: T[]): T[][] {

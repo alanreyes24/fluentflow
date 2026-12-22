@@ -231,7 +231,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cloudEnabled: isCloudEnabled && !user.anonymous,
       remote: async () => {
         const base = await syncBaseUrl();
-        return base ? createSyncRemote(base) : null;
+        return base ? createSyncRemote(base, { userId: user.id }) : null;
       },
       // The installed desktop app may create the server's collection even
       // when empty; any other device only once it has cards of its own.

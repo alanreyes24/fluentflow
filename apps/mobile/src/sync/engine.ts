@@ -1,6 +1,6 @@
 import type { UserSettings } from '@fluentflow/core';
 import type { Repository } from '../db/repository';
-import { EndpointMissingError, EpochMismatchError, type InvalidRecord, type SyncRecords, type SyncRemote } from './remote';
+import { EndpointMissingError, EpochMismatchError, pushBatches, type InvalidRecord, type SyncRecords, type SyncRemote } from './remote';
 
 /**
  * The sync engine.
@@ -16,7 +16,8 @@ import { EndpointMissingError, EpochMismatchError, type InvalidRecord, type Sync
  *     device uploads its copy instead: the desktop app always, any other
  *     device only once it has at least one card.
  *  2. **Push, then pull.** Local changes are queued (`syncStatus = 'pending'`)
- *     and pushed; the server keeps the newer of its copy and ours and hands
+ *     and pushed; the server keeps the newer of its copy and ours (for a card,
+ *     the newer schedule and the newer content separately) and hands
  *     back its copy when ours lost. Then everything that changed on the server
  *     since the last pull is applied over the local copy. A record the server
  *     will not store is left out of later pushes until it changes, so it
@@ -156,6 +157,7 @@ export class SyncEngine {
    * one doomed request now and then instead of stopping sync for good.
    */
   async sync(options: { probe?: boolean } = {}): Promise<SyncStatus> {
+    if (this.disposed) return this.status;
     if (!this.cloudEnabled || !this.remote) {
       await this.refreshPendingCount();
       return this.status;
@@ -192,6 +194,7 @@ export class SyncEngine {
       const problem = this.refusalMessage();
       return this.emit({ state: problem ? 'error' : 'idle', lastSyncedAt: now, error: problem });
     } catch (error) {
+      if (this.disposed) return this.status;
       await this.refreshPendingCount();
       const message = error instanceof Error ? error.message : String(error);
       // A network failure is not an error state the user needs to act on; it is
@@ -218,12 +221,23 @@ export class SyncEngine {
     if (this.status.pending > this.refused.size || due) await this.sync();
   }
 
+  /**
+   * Stop a cycle whose account has signed out or changed. Checked before each
+   * request and before the local copy is replaced; what a request already
+   * stored on the server is still recorded, because it did happen.
+   */
+  private assertRunning(): void {
+    if (this.disposed) throw new Error('Sync stopped: the account changed.');
+  }
+
   private async cycle(remote: SyncRemote): Promise<{ cardsApplied: boolean; waiting: boolean }> {
     const meta = await this.repository.getSyncMeta(this.userId);
+    this.assertRunning();
     try {
       if (meta.epoch) return await this.exchange(remote, meta.epoch, meta.cursor);
       return await this.adopt(remote, (await remote.state()).epoch);
     } catch (error) {
+      this.assertRunning();
       // The server's collection is not the one this copy was built from.
       if (error instanceof EpochMismatchError) return this.adopt(remote, error.epoch);
       throw error;
@@ -247,9 +261,11 @@ export class SyncEngine {
       reviewEvents: pendingEvents,
     });
     let cardsApplied = 0;
-    if (decks.length + cards.length + reviewEvents.length > 0) {
-      const { rejected, invalid } = await remote.push(epoch, { decks, cards, reviewEvents });
-      const stored = this.noteRefused({ decks, cards, reviewEvents }, invalid);
+    for (const batch of pushBatches({ decks, cards, reviewEvents })) {
+      this.assertRunning();
+      const { rejected, invalid } = await remote.push(epoch, batch);
+      // Recorded batch by batch, so a later one failing does not send these again.
+      const stored = this.noteRefused(batch, invalid);
       await this.repository.markSynced(stored.decks, stored.cards, stored.reviewEvents);
       // The server kept a newer copy than ours: take it.
       if (rejected.decks.length + rejected.cards.length > 0) {
@@ -261,6 +277,7 @@ export class SyncEngine {
       }
     }
 
+    this.assertRunning();
     const changes = await remote.pull(epoch, cursor);
     if (changes.decks.length + changes.cards.length + changes.reviewEvents.length > 0) {
       const applied = await this.repository.applyServerChanges(this.userId, changes);
@@ -322,6 +339,7 @@ export class SyncEngine {
       // device with nothing waits, so it cannot claim the empty server ahead
       // of the device holding the real collection.
       if (!this.canSeed && records.cards.length === 0) return { cardsApplied: false, waiting: true };
+      this.assertRunning();
       const seeded = await remote.seed(records);
       const stored = this.noteRefused(records, seeded.invalid);
       await this.repository.markSynced(stored.decks, stored.cards, stored.reviewEvents);
@@ -331,7 +349,9 @@ export class SyncEngine {
       return { cardsApplied: false, waiting: false };
     }
 
+    this.assertRunning();
     const everything = await remote.pull(serverEpoch);
+    this.assertRunning();
     const kept = await this.repository.replaceWithServerCopy(this.userId, everything);
     await this.repository.setSyncMeta(this.userId, { epoch: serverEpoch, cursor: everything.cursor });
     // Cards made before signing in are still queued; send them now.

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Card, Deck, ReviewEvent, UserSettings } from '@fluentflow/core';
-import { mergeSettings, resolveConflict } from '@fluentflow/core';
+import { mergeSettings, resolveCardConflict, resolveConflict, type Resolution } from '@fluentflow/core';
 import {
   EpochError,
   parseCursor,
@@ -104,8 +104,8 @@ export class MemoryStore implements Store {
     const version = data.version + 1;
     let wrote = false;
 
-    const rejectedDecks = upsert(data.decks, records.decks, version, () => (wrote = true));
-    const rejectedCards = upsert(data.cards, records.cards, version, () => (wrote = true));
+    const rejectedDecks = upsert(data.decks, records.decks, resolveConflict, version, () => (wrote = true));
+    const rejectedCards = upsert(data.cards, records.cards, resolveCardConflict, version, () => (wrote = true));
     for (const event of records.reviewEvents) {
       // Known events never change, except that one can be marked undone.
       const known = data.reviewEvents.get(event.eventId);
@@ -159,20 +159,22 @@ export class MemoryStore implements Store {
 function upsert<T extends { id: string; lastModified: string; syncStatus?: string }>(
   target: Map<string, Versioned<T>>,
   records: T[],
+  resolve: (incoming: T, stored: T) => Resolution<T>,
   version: number,
   onWrite: () => void,
 ): T[] {
   const rejected: T[] = [];
   for (const incoming of records) {
-    const record = toStored(incoming);
+    let record = toStored(incoming);
     const existing = target.get(record.id);
     if (existing) {
-      const resolution = resolveConflict(record, existing.record);
+      const resolution = resolve(record, existing.record);
       if (resolution.winner === 'remote') {
         // Identical re-uploads are not rejections, just no-ops.
         if (resolution.conflicted) rejected.push(existing.record);
         continue;
       }
+      record = resolution.record;
     }
     target.set(record.id, { record, version });
     onWrite();

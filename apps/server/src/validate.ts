@@ -254,6 +254,13 @@ function parseCard(value: unknown, userId: string, path: string): Card {
     nextReview: isoDate(raw.nextReview, `${path}.nextReview`),
     status: oneOf(raw.status, ['new', 'learning', 'mastered'], `${path}.status`),
     lastModified: isoDate(raw.lastModified, `${path}.lastModified`),
+    // Absent from clients that predate them; see resolveCardConflict in core.
+    ...(raw.contentModified === undefined || raw.contentModified === null
+      ? {}
+      : { contentModified: isoDate(raw.contentModified, `${path}.contentModified`) }),
+    ...(raw.scheduleModified === undefined || raw.scheduleModified === null
+      ? {}
+      : { scheduleModified: isoDate(raw.scheduleModified, `${path}.scheduleModified`) }),
     syncStatus: 'synced',
     ...(raw.deleted === true ? { deleted: true } : {}),
   });

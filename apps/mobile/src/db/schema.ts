@@ -260,6 +260,18 @@ const migrations: Migration[] = [
       ALTER TABLE decks ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0;
     `);
   },
+  // 20 — when a card's schedule and its content each last changed, so sync can
+  // merge them separately. Null (every card from before this) means both
+  // changed at `lastModified`. Also recounts every deck: a synced deck used to
+  // bring along another device's count.
+  async (db) => {
+    await db.execAsync(`
+      ALTER TABLE cards ADD COLUMN contentModified TEXT;
+      ALTER TABLE cards ADD COLUMN scheduleModified TEXT;
+      UPDATE decks SET cardCount =
+        (SELECT COUNT(*) FROM cards WHERE cards.deckId = decks.id AND cards.deleted = 0);
+    `);
+  },
 ];
 
 export async function migrate(db: SQLiteDatabase): Promise<void> {

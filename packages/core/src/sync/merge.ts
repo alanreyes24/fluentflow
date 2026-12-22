@@ -53,6 +53,109 @@ export function resolveConflict<T extends Syncable>(local: T, remote: T): Resolu
   return { record: winner === 'local' ? local : remote, winner, conflicted: true };
 }
 
+/** The fields an answer (or undoing one) writes. All others are content. */
+export const CARD_SCHEDULE_FIELDS = [
+  'interval', 'easeFactor', 'repetitions', 'phase', 'lapses', 'learningStep', 'leech',
+  'introducedAt', 'dueDay', 'nextReview', 'status', 'stability', 'difficulty', 'lastReviewedAt',
+] as const satisfies readonly (keyof Card)[];
+
+const SCHEDULE_FIELDS: ReadonlySet<string> = new Set(CARD_SCHEDULE_FIELDS);
+/** Bookkeeping that belongs to neither half. */
+const STAMP_FIELDS: ReadonlySet<string> = new Set([
+  'lastModified', 'contentModified', 'scheduleModified', 'syncStatus',
+]);
+
+/**
+ * Resolve a card that exists on both sides, half by half: the newer schedule
+ * and the newer content win separately. Starring a card on a device that has
+ * not seen today's review therefore keeps both the star and the review.
+ *
+ * `winner` is `remote` when the remote copy stands as it is. Otherwise
+ * `record` has to be stored, and it may be a combination of the two copies.
+ */
+export function resolveCardConflict(local: Card, remote: Card): Resolution<Card> {
+  const localTimes = cardTimes(local);
+  const remoteTimes = cardTimes(remote);
+  const content = newerHalf(
+    localTimes.content, remoteTimes.content, half(local, false), half(remote, false),
+  );
+  const schedule = newerHalf(
+    localTimes.schedule, remoteTimes.schedule, half(local, true), half(remote, true),
+  );
+
+  const winner = content ?? schedule;
+  // The halves agree; only the times can differ.
+  if (!winner) return resolveConflict(local, remote);
+  if ((schedule ?? winner) === winner) {
+    return { record: winner === 'local' ? local : remote, winner, conflicted: true };
+  }
+
+  const [contentFrom, scheduleFrom] = content === 'local' ? [local, remote] : [remote, local];
+  const record = Object.fromEntries([
+    ...Object.entries(contentFrom).filter(([key]) => !SCHEDULE_FIELDS.has(key)),
+    ...Object.entries(scheduleFrom).filter(([key]) => SCHEDULE_FIELDS.has(key)),
+  ]) as unknown as Card;
+  record.contentModified = later(localTimes.content, remoteTimes.content);
+  record.scheduleModified = later(localTimes.schedule, remoteTimes.schedule);
+  record.lastModified = later(record.contentModified, record.scheduleModified);
+  return { record, winner: 'local', conflicted: true };
+}
+
+/**
+ * When each half changed. A card without both times, or changed since by
+ * something that did not say which half, counts as changed in both.
+ */
+function cardTimes(card: Card): { content: IsoDate; schedule: IsoDate } {
+  const { contentModified: content, scheduleModified: schedule, lastModified } = card;
+  if (!content || !schedule || timestamp(lastModified) > timestamp(later(content, schedule))) {
+    return { content: lastModified, schedule: lastModified };
+  }
+  return { content, schedule };
+}
+
+function later(a: IsoDate, b: IsoDate): IsoDate {
+  return timestamp(a) >= timestamp(b) ? a : b;
+}
+
+/** One half of a card in comparable form. */
+function half(card: Card, schedule: boolean): string {
+  return JSON.stringify(
+    Object.entries(card)
+      .filter(([key, value]) =>
+        value !== undefined && !STAMP_FIELDS.has(key) && SCHEDULE_FIELDS.has(key) === schedule)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+}
+
+/** The side with the newer half, or null when they are the same. */
+function newerHalf(localTime: IsoDate, remoteTime: IsoDate, local: string, remote: string): MergeWinner | null {
+  const difference = timestamp(localTime) - timestamp(remoteTime);
+  if (difference !== 0) return difference > 0 ? 'local' : 'remote';
+  if (local === remote) return null;
+  // Same tie-break as `resolveConflict`: by content, so every device agrees.
+  return local > remote ? 'local' : 'remote';
+}
+
+/**
+ * Stamp a change worked out from the card's own history (a new FSRS memory
+ * state). It moves the times by a millisecond rather than to now: enough to
+ * replace the copy it was worked out from, never enough to beat a review or an
+ * edit made elsewhere that this device has not seen.
+ */
+export function touchDerived(card: Card): Card {
+  const times = cardTimes(card);
+  const next = (value: IsoDate) => new Date(timestamp(value) + 1).toISOString();
+  const contentModified = next(times.content);
+  const scheduleModified = next(times.schedule);
+  return {
+    ...card,
+    contentModified,
+    scheduleModified,
+    lastModified: later(contentModified, scheduleModified),
+    syncStatus: 'pending',
+  };
+}
+
 export interface MergePlan<T extends Syncable> {
   /** The reconciled set, ready to become the local source of truth. */
   merged: T[];

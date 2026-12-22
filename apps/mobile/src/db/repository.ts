@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import {
+  CARD_SCHEDULE_FIELDS,
   EMPTY_RATING_COUNTS,
   RATING_NAMES,
   SETTING_KEYS,
@@ -24,6 +25,7 @@ import {
   schedulingStateFor,
   softDelete,
   touch,
+  touchDerived,
   uuid,
   type Card,
   type CollectionSummary,
@@ -351,8 +353,9 @@ export class Repository {
     const columns = CARD_UPDATE_COLUMNS.filter((key) =>
       key === 'lastModified' || key === 'syncStatus' || Object.prototype.hasOwnProperty.call(changes, key),
     );
+    const stamps = stampHalves(changes, patch.lastModified);
     await this.db.runAsync(
-      `UPDATE cards SET ${columns.map((key) => `${key} = ?`).join(', ')} WHERE id = ?`,
+      `UPDATE cards SET ${columns.map((key) => `${key} = ?`).join(', ')}, ${stamps.sql} WHERE id = ?`,
       ...columns.map((key) => {
         const value = patch[key];
         if (key === 'examples' || key === 'grammarNotes' || key === 'relatedWords') {
@@ -363,6 +366,7 @@ export class Repository {
         if (typeof value === 'boolean') return value ? 1 : 0;
         return value ?? null;
       }),
+      ...stamps.params,
       card.id,
     );
     const updated = await this.getCard(card.id);
@@ -426,7 +430,7 @@ export class Repository {
    * Only cards still missing a memory state are touched, so it is safe to run
    * on every launch. Returns how many cards changed.
    */
-  async convertCardsToFsrs(userId: string, now: Date = new Date()): Promise<number> {
+  async convertCardsToFsrs(userId: string): Promise<number> {
     const missing = `userId = ? AND deleted = 0 AND phase != 'new'
       AND (stability IS NULL OR difficulty IS NULL)`;
     const rows = await this.db.getAllAsync<CardRow>(`SELECT * FROM cards WHERE ${missing}`, userId);
@@ -454,7 +458,7 @@ export class Repository {
     for (const card of rows.map(toCard)) {
       if (deckScheduling(decks.get(card.deckId)).algorithm !== 'fsrs') continue;
       const memory = convertCardToFsrs(card, history.get(card.id) ?? []);
-      if (memory) converted.push(touch({ ...card, ...memory }, now));
+      if (memory) converted.push(touchDerived({ ...card, ...memory }));
     }
     if (converted.length > 0) await this.saveCards(converted);
     return converted.length;
@@ -465,7 +469,7 @@ export class Repository {
    * as Anki does after optimizing. Due dates stay; only the memory state the
    * next answer builds on changes. Returns how many cards changed.
    */
-  async recomputeFsrsMemory(userId: string, parameters: readonly number[], now: Date = new Date()): Promise<number> {
+  async recomputeFsrsMemory(userId: string, parameters: readonly number[]): Promise<number> {
     const rows = await this.db.getAllAsync<CardRow>(
       `SELECT * FROM cards WHERE userId = ? AND deleted = 0 AND phase != 'new'`,
       userId,
@@ -496,7 +500,7 @@ export class Repository {
       );
       if (!memory) continue;
       if (memory.stability === card.stability && memory.difficulty === card.difficulty) continue;
-      changed.push(touch({ ...card, ...memory }, now));
+      changed.push(touchDerived({ ...card, ...memory }));
     }
     if (changed.length > 0) await this.saveCards(changed);
     return changed.length;
@@ -953,6 +957,8 @@ export class Repository {
       await this.writeReviewEvents(records.reviewEvents);
       cardsApplied = cards.length;
       for (const card of cards) touchedDecks.add(card.deckId);
+      // A deck arrives with the count of whichever device last saved it.
+      for (const deck of decks) touchedDecks.add(deck.id);
     });
     for (const deckId of touchedDecks) await this.refreshDeckCount(deckId);
     return { cardsApplied };
@@ -1248,8 +1254,8 @@ export class Repository {
         `INSERT INTO cards (id, deckId, userId, front, back, language, examples, grammarNotes, relatedWords, interval,
                             easeFactor, repetitions, phase, lapses, learningStep, leech,
                             introducedAt, dueDay, buriedUntil, suspended, nextReview, status, lastModified, syncStatus, deleted, starred, tags, exampleTranslations,
-                            stability, difficulty, lastReviewedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            stability, difficulty, lastReviewedAt, contentModified, scheduleModified)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (id) DO UPDATE SET
            deckId = excluded.deckId,
            userId = excluded.userId,
@@ -1280,7 +1286,9 @@ export class Repository {
            exampleTranslations = excluded.exampleTranslations,
            stability = excluded.stability,
            difficulty = excluded.difficulty,
-           lastReviewedAt = excluded.lastReviewedAt`,
+           lastReviewedAt = excluded.lastReviewedAt,
+           contentModified = excluded.contentModified,
+           scheduleModified = excluded.scheduleModified`,
         card.id,
         card.deckId,
         card.userId,
@@ -1312,6 +1320,8 @@ export class Repository {
         finiteOrNull(card.stability),
         finiteOrNull(card.difficulty),
         card.lastReviewedAt ?? null,
+        card.contentModified ?? null,
+        card.scheduleModified ?? null,
       );
     }
   }
@@ -1329,7 +1339,7 @@ const CARD_UPDATE_COLUMNS = [
 ] as const satisfies readonly (keyof Card)[];
 
 /**
- * The part of a card a review changes, with every column present so that
+ * The part of a card a review changes (`CARD_SCHEDULE_FIELDS`), with every column present so that
  * undoing one also clears what the review set. The defaults match `writeCards`.
  */
 function scheduleOf(card: Card): Partial<Card> {
@@ -1343,14 +1353,34 @@ function scheduleOf(card: Card): Partial<Card> {
     leech: card.leech ?? false,
     introducedAt: card.introducedAt,
     dueDay: card.dueDay,
-    buriedUntil: card.buriedUntil,
-    suspended: card.suspended ?? false,
     nextReview: card.nextReview,
     status: card.status,
     stability: finiteOrNull(card.stability) ?? undefined,
     difficulty: finiteOrNull(card.difficulty) ?? undefined,
     lastReviewedAt: card.lastReviewedAt,
   };
+}
+
+/**
+ * Set the time of whichever half of the card `changes` touches to `now`, and
+ * pin the other half to when it last changed, which for a card without separate
+ * times is its old `lastModified`. The right-hand sides read the row as it was
+ * before the update.
+ */
+function stampHalves(changes: Partial<Card>, now: string): { sql: string; params: string[] } {
+  const scheduleFields: readonly string[] = CARD_SCHEDULE_FIELDS;
+  const keys = Object.keys(changes);
+  const schedule = keys.some((key) => scheduleFields.includes(key));
+  const content = keys.some((key) => !scheduleFields.includes(key));
+  if (schedule && content) return { sql: 'contentModified = ?, scheduleModified = ?', params: [now, now] };
+  const [changed, other] = schedule
+    ? ['scheduleModified', 'contentModified']
+    : ['contentModified', 'scheduleModified'];
+  const sql = `${changed} = ?, ${other} = CASE
+    WHEN contentModified IS NULL OR scheduleModified IS NULL
+      OR lastModified > MAX(contentModified, scheduleModified) THEN lastModified
+    ELSE ${other} END`;
+  return { sql, params: [now] };
 }
 
 interface DeckRow {
@@ -1405,6 +1435,8 @@ interface CardRow {
   stability: number | null;
   difficulty: number | null;
   lastReviewedAt: string | null;
+  contentModified: string | null;
+  scheduleModified: string | null;
 }
 
 interface ReviewEventRow {
@@ -1489,6 +1521,8 @@ function toCard(row: CardRow): Card {
     ...(typeof row.stability === 'number' ? { stability: row.stability } : {}),
     ...(typeof row.difficulty === 'number' ? { difficulty: row.difficulty } : {}),
     ...(row.lastReviewedAt ? { lastReviewedAt: row.lastReviewedAt } : {}),
+    ...(row.contentModified ? { contentModified: row.contentModified } : {}),
+    ...(row.scheduleModified ? { scheduleModified: row.scheduleModified } : {}),
   };
 }
 

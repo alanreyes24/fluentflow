@@ -1,8 +1,9 @@
-import { mergeSettings, resolveConflict, type Card, type Deck, type ReviewEvent, type UserSettings } from '@fluentflow/core';
+import { FSRS_DEFAULT_PARAMETERS, mergeSettings, resolveCardConflict, resolveConflict, type Card, type Resolution, type Deck, type ReviewEvent, type UserSettings } from '@fluentflow/core';
 import { SyncEngine, type SyncStatus } from '../src/sync/engine';
 import {
   EndpointMissingError,
   EpochMismatchError,
+  PUSH_BATCH,
   SyncTimeoutError,
   createSyncRemote,
   type InvalidRecord,
@@ -72,22 +73,24 @@ class FakeServer {
         const upsert = <T extends Deck | Card>(
           map: Map<string, { record: T; version: number }>,
           incoming: T[],
+          resolve: (a: T, b: T) => Resolution<T>,
           lost: T[],
         ) => {
-          for (const record of incoming) {
+          for (let record of incoming) {
             const existing = map.get(record.id);
             if (existing) {
-              const resolution = resolveConflict(synced(record), existing.record);
+              const resolution = resolve(synced(record), existing.record);
               if (resolution.winner === 'remote') {
                 if (resolution.conflicted) lost.push(existing.record);
                 continue;
               }
+              record = resolution.record;
             }
             map.set(record.id, { record: synced(record), version });
           }
         };
-        upsert(this.decks, records.decks, rejected.decks);
-        upsert(this.cards, records.cards.filter((card) => card.front !== this.refuses), rejected.cards);
+        upsert(this.decks, records.decks, resolveConflict, rejected.decks);
+        upsert(this.cards, records.cards.filter((card) => card.front !== this.refuses), resolveCardConflict, rejected.cards);
         for (const e of records.reviewEvents) {
           const known = this.events.get(e.eventId);
           if (!known || (e.undone && !known.record.undone)) this.events.set(e.eventId, { record: synced(e), version });
@@ -505,7 +508,227 @@ describe('sync engine', () => {
   });
 });
 
+describe('two devices changing the same collection', () => {
+  const at = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+
+  async function pair() {
+    const server = new FakeServer();
+    const desktop = await setup(server, true);
+    const phone = await setup(server, false);
+    const made = await studied(desktop.repository);
+    await desktop.engine.start();
+    await phone.engine.start();
+    return {
+      server, desktop, phone, ...made,
+      close: async () => { await desktop.close(); await phone.close(); },
+    };
+  }
+
+  it('a review survives a later edit made on a device that had not seen it', async () => {
+    const { desktop, phone, comer, close } = await pair();
+    try {
+      const rated = await phone.repository.rateCard((await phone.repository.getCard(comer.id))!, 'easy', at(1));
+      await phone.engine.sync();
+      const stale = (await desktop.repository.getCard(comer.id))!;
+      await desktop.repository.updateCard(stale, { starred: true }, at(2));
+      await desktop.engine.sync();
+      await phone.engine.sync();
+
+      for (const device of [desktop, phone]) {
+        expect(await device.repository.getCard(comer.id)).toMatchObject({
+          starred: true, phase: 'review', repetitions: 1, interval: rated.interval, nextReview: rated.nextReview,
+        });
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  it('an edit survives a later review made on a device that had not seen it', async () => {
+    const { desktop, phone, comer, close } = await pair();
+    try {
+      await desktop.repository.updateCard(comer, { back: 'to eat (fixed)', suspended: true }, at(1));
+      await desktop.engine.sync();
+      await phone.repository.rateCard((await phone.repository.getCard(comer.id))!, 'good', at(2));
+      await phone.engine.sync();
+      await desktop.engine.sync();
+
+      for (const device of [desktop, phone]) {
+        expect(await device.repository.getCard(comer.id)).toMatchObject({
+          back: 'to eat (fixed)', suspended: true, repetitions: 1,
+        });
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  it('undoing a review reaches the other device, and keeps its edit', async () => {
+    const { desktop, phone, comer, close } = await pair();
+    try {
+      await phone.repository.rateCard((await phone.repository.getCard(comer.id))!, 'easy', at(1));
+      await phone.engine.sync();
+      await desktop.repository.updateCard(comer, { starred: true }, at(2));
+      await desktop.engine.sync();
+      await phone.repository.undoLastReview(USER, at(3));
+      await phone.engine.sync();
+      await desktop.engine.sync();
+      for (const device of [desktop, phone]) {
+        const card = (await device.repository.getCard(comer.id))!;
+        expect(card).toMatchObject({ starred: true, phase: 'new', repetitions: 0 });
+        expect(card.lastReviewedAt).toBeUndefined();
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  it('refitting FSRS on a device that is behind does not undo a review', async () => {
+    const { desktop, phone, hablar, close } = await pair();
+    try {
+      const rated = await phone.repository.rateCard((await phone.repository.getCard(hablar.id))!, 'easy', at(1));
+      await phone.engine.sync();
+      const weights = FSRS_DEFAULT_PARAMETERS.map((weight, index) => (index < 4 ? weight * 1.5 : weight));
+      expect(await desktop.repository.recomputeFsrsMemory(USER, weights)).toBe(1);
+      await desktop.engine.sync();
+      await phone.engine.sync();
+      for (const device of [desktop, phone]) {
+        expect(await device.repository.getCard(hablar.id)).toMatchObject({
+          repetitions: 2, nextReview: rated.nextReview, stability: rated.stability,
+        });
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  it('refitting FSRS reaches the other device when there is nothing newer', async () => {
+    const { desktop, phone, hablar, close } = await pair();
+    try {
+      const weights = FSRS_DEFAULT_PARAMETERS.map((weight, index) => (index < 4 ? weight * 1.5 : weight));
+      await desktop.repository.recomputeFsrsMemory(USER, weights);
+      const refitted = (await desktop.repository.getCard(hablar.id))!;
+      expect(refitted.stability).not.toBe(hablar.stability);
+      await desktop.engine.sync();
+      await phone.engine.sync();
+      expect((await phone.repository.getCard(hablar.id))?.stability).toBe(refitted.stability);
+    } finally {
+      await close();
+    }
+  });
+
+  it('a deck renamed on a device that is behind keeps its real card count', async () => {
+    const { desktop, phone, deck, close } = await pair();
+    try {
+      await desktop.repository.addCard(USER, deck, 'dormir', 'to sleep');
+      await desktop.engine.sync();
+      const behind = (await phone.repository.getDeck(deck.id))!;
+      expect(behind.cardCount).toBe(2);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await phone.repository.renameDeck(behind, 'Renamed');
+      await phone.engine.sync();
+      await desktop.engine.sync();
+      for (const device of [desktop, phone]) {
+        expect(await device.repository.getDeck(deck.id)).toMatchObject({ name: 'Renamed', cardCount: 3 });
+      }
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe('interrupted syncs', () => {
+  it('a cycle caught by an account switch leaves the old account alone', async () => {
+    const mine = new FakeServer();
+    const theirs = new FakeServer();
+    theirs.seeds = 10; // so the two collections have different epochs
+    theirs.reseed({ decks: [], cards: [], reviewEvents: [] });
+    let signedIn = mine;
+    const { repository, close } = await createTestRepository();
+    const remote = {
+      state: () => signedIn.remote().state(),
+      seed: (...args) => signedIn.remote().seed(...args),
+      push: (...args) => signedIn.remote().push(...args),
+      pull: (...args) => signedIn.remote().pull(...args),
+      getSettings: () => signedIn.remote().getSettings(),
+      putSettings: (settings) => signedIn.remote().putSettings(settings),
+    } as SyncRemote;
+    const engine = new SyncEngine({
+      repository, userId: USER, cloudEnabled: true, remote: async () => remote, canSeed: true,
+      onStatus: () => {}, pushIntervalMs: 60_000_000,
+    });
+    try {
+      const { deck } = await studied(repository);
+      await engine.start();
+      await repository.addCard(USER, deck, 'gato', 'cat');
+      // The account changes while the push is on its way.
+      const push = remote.push;
+      remote.push = (...args) => {
+        engine.dispose();
+        signedIn = theirs;
+        return push(...args);
+      };
+      await engine.sync();
+
+      expect(await repository.listAllCards(USER)).toHaveLength(3);
+      expect((await repository.getSyncMeta(USER)).epoch).toBe('epoch-1');
+      expect(theirs.cards.size).toBe(0);
+      expect(await repository.countPending(USER)).toBeGreaterThan(0);
+    } finally {
+      engine.dispose();
+      await close();
+    }
+  });
+
+  it('a failed batch does not send the ones before it again', async () => {
+    const server = new FakeServer();
+    const device = await setup(server, true);
+    try {
+      const { comer } = await studied(device.repository);
+      await device.engine.start();
+      await device.repository.saveCards(
+        Array.from({ length: PUSH_BATCH * 2 }, (_, i) => ({
+          ...comer, id: `bulk-${i}`, front: `word ${i}`, syncStatus: 'pending' as const,
+        })),
+      );
+      const real = server.remote.bind(server);
+      const sizes: number[] = [];
+      const flaky = { ...real(), push: async (epoch: string, records: SyncRecords) => {
+        sizes.push(records.cards.length);
+        if (sizes.length === 2) throw new Error('network');
+        return real().push(epoch, records);
+      } };
+      const engine = new SyncEngine({
+        repository: device.repository, userId: USER, cloudEnabled: true, remote: async () => flaky, canSeed: true,
+        onStatus: () => {}, pushIntervalMs: 60_000_000,
+      });
+      try {
+        await engine.start();
+        expect(await device.repository.countPending(USER)).toBe(PUSH_BATCH);
+        await engine.sync();
+        expect(sizes).toEqual([PUSH_BATCH, PUSH_BATCH, PUSH_BATCH]);
+        expect(await device.repository.countPending(USER)).toBe(0);
+      } finally {
+        engine.dispose();
+      }
+    } finally {
+      await device.close();
+    }
+  });
+});
+
 describe('sync remote', () => {
+  it('sends nothing once a different account is signed in', async () => {
+    const fetch = jest.fn();
+    const remote = createSyncRemote('https://sync.test', {
+      userId: USER,
+      idToken: async (userId) => (userId === 'someone-else' ? 'token' : null),
+      fetch,
+    });
+    await expect(remote.pull('e1')).rejects.toThrow('Sign in to sync.');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('gives up on a request that never answers, so the next cycle can run', async () => {
     const remote = createSyncRemote('https://sync.test', {
       timeoutMs: 20,

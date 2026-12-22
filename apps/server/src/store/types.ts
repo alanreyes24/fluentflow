@@ -50,7 +50,8 @@ export interface Store {
    */
   seed(userId: string, records: SyncRecords, replaces?: string | null): Promise<{ epoch: string; cursor: string }>;
   /**
-   * Last-write-wins upsert. Must be idempotent: clients retry after a lost
+   * Last-write-wins upsert; a card's schedule and content win separately
+   * (`resolveCardConflict`). Must be idempotent: clients retry after a lost
    * reply. Throws {@link EpochError} unless `epoch` is the current one.
    */
   push(userId: string, epoch: string, records: SyncRecords): Promise<PushResult>;

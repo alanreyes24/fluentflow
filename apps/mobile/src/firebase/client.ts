@@ -65,7 +65,8 @@ export interface AuthApi {
   register(email: string, password: string): Promise<User>;
   logOut(): Promise<void>;
   observe(listener: (user: User | null) => void): Unsubscribe;
-  idToken(): Promise<string | null>;
+  /** The signed-in user's token. Given `userId`, null unless that is who is signed in. */
+  idToken(userId?: string): Promise<string | null>;
 }
 
 export function authApi(): AuthApi | null {
@@ -87,8 +88,9 @@ export function authApi(): AuthApi | null {
     observe(listener) {
       return onAuthStateChanged(auth, listener);
     },
-    async idToken() {
-      return auth.currentUser ? auth.currentUser.getIdToken() : null;
+    async idToken(userId) {
+      const user = auth.currentUser;
+      return user && (userId === undefined || user.uid === userId) ? user.getIdToken() : null;
     },
   };
 }

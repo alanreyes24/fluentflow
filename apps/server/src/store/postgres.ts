@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Card, Deck, ReviewEvent, UserSettings } from '@fluentflow/core';
-import { mergeSettings, normalizeCard, resolveConflict } from '@fluentflow/core';
+import { mergeSettings, normalizeCard, resolveCardConflict, resolveConflict, type Resolution } from '@fluentflow/core';
 import {
   EpochError,
   parseCursor,
@@ -167,8 +167,8 @@ export class PostgresStore implements Store {
       for (const table of ['decks', 'cards', 'review_events']) {
         await tx.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
       }
-      await insertDecks(tx, userId, version, dedupe(records.decks.map(toStored)));
-      await insertCards(tx, userId, version, dedupe(records.cards.map(toStored)));
+      await insertDecks(tx, userId, version, dedupe(records.decks.map(toStored), resolveConflict));
+      await insertCards(tx, userId, version, dedupe(records.cards.map(toStored), resolveCardConflict));
       await insertReviewEvents(tx, userId, version, records.reviewEvents.map(toStored));
 
       return { epoch, cursor: String(version) };
@@ -181,8 +181,8 @@ export class PostgresStore implements Store {
       const current = await lockUser(tx, userId, epoch);
       const version = current + 1;
 
-      const decks = await resolveAgainstStored(tx, 'decks', userId, dedupe(records.decks.map(toStored)));
-      const cards = await resolveAgainstStored(tx, 'cards', userId, dedupe(records.cards.map(toStored)));
+      const decks = await resolveAgainstStored(tx, 'decks', userId, dedupe(records.decks.map(toStored), resolveConflict), resolveConflict);
+      const cards = await resolveAgainstStored(tx, 'cards', userId, dedupe(records.cards.map(toStored), resolveCardConflict), resolveCardConflict);
 
       await insertDecks(tx, userId, version, decks.winners);
       await insertCards(tx, userId, version, cards.winners);
@@ -367,7 +367,8 @@ async function lockUser(tx: SqlClient, userId: string, epoch: string): Promise<n
 }
 
 /**
- * Split incoming records into those that replace the stored copy and the
+ * Split incoming records into those to store (merged with the stored copy,
+ * where each side has something newer) and the
  * stored copies that beat them. An identical re-upload is neither.
  */
 async function resolveAgainstStored<T extends { id: string; lastModified: string }>(
@@ -375,6 +376,7 @@ async function resolveAgainstStored<T extends { id: string; lastModified: string
   table: 'decks' | 'cards',
   userId: string,
   records: T[],
+  resolve: (incoming: T, stored: T) => Resolution<T>,
 ): Promise<{ winners: T[]; rejected: T[] }> {
   const winners: T[] = [];
   const rejected: T[] = [];
@@ -390,8 +392,8 @@ async function resolveAgainstStored<T extends { id: string; lastModified: string
         winners.push(record);
         continue;
       }
-      const resolution = resolveConflict(record, existing);
-      if (resolution.winner === 'local') winners.push(record);
+      const resolution = resolve(record, existing);
+      if (resolution.winner === 'local') winners.push(resolution.record);
       else if (resolution.conflicted) rejected.push(existing);
     }
   }
@@ -458,11 +460,14 @@ async function insertReviewEvents(
   return written;
 }
 
-function dedupe<T extends { id: string; lastModified: string }>(records: T[]): T[] {
+function dedupe<T extends { id: string; lastModified: string }>(
+  records: T[],
+  resolve: (incoming: T, stored: T) => Resolution<T>,
+): T[] {
   const byId = new Map<string, T>();
   for (const record of records) {
     const existing = byId.get(record.id);
-    byId.set(record.id, existing ? resolveConflict(record, existing).record : record);
+    byId.set(record.id, existing ? resolve(record, existing).record : record);
   }
   return [...byId.values()];
 }
