@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import Module, { createRequire } from 'node:module';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after, beforeEach } from 'node:test';
@@ -29,6 +30,15 @@ Module._load = function load(request, parent, isMain) {
   }
   if (request === './dictionary' && parent?.filename?.endsWith('ai.js')) return { status: () => ({}) };
   return originalLoad.call(this, request, parent, isMain);
+};
+/** Set to make the next clip's save fail halfway, as quitting or a full disk does. */
+let cutShort = false;
+const { writeFile } = fsPromises;
+fsPromises.writeFile = async (file, data, ...rest) => {
+  if (!cutShort) return writeFile(file, data, ...rest);
+  cutShort = false;
+  await writeFile(file, data.subarray(0, 10));
+  throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
 };
 const ai = createRequire(import.meta.url)('../ai.js');
 
@@ -384,3 +394,20 @@ for (const [name, answer] of [
     assert.equal(last.failed, 0);
   });
 }
+
+test('a save cut short leaves nothing behind that passes for a finished clip', async () => {
+  const cache = join(userData, 'speech-cache');
+  await run([{ text: 'antes', language: 'es' }], 'Aoede');
+  const before = readdirSync(cache).sort();
+
+  const item = { text: 'a medias', language: 'es', voice: 'Aoede' };
+  cutShort = true;
+  await assert.rejects(ai.speech(item), /no space left/);
+  assert.deepEqual(readdirSync(cache).sort(), before);
+
+  // So it is simply made again, and this time it is whole.
+  const clip = await ai.speech(item);
+  const added = readdirSync(cache).filter((name) => !before.includes(name));
+  assert.equal(added.length, 1);
+  assert.deepEqual(readFileSync(join(cache, added[0])), Buffer.from(clip));
+});

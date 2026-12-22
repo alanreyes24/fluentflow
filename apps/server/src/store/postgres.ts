@@ -134,19 +134,35 @@ export class PostgresStore implements Store {
     return rows[0]?.epoch ?? null;
   }
 
-  async seed(userId: string, records: SyncRecords): Promise<{ epoch: string; cursor: string }> {
+  async seed(
+    userId: string,
+    records: SyncRecords,
+    replaces: string | null = null,
+  ): Promise<{ epoch: string; cursor: string }> {
     await this.migrate();
     const epoch = randomUUID();
     return this.db.transaction(async (tx) => {
-      // Upsert-and-lock in one statement, so two seeds cannot interleave.
-      const { rows } = await tx.query<{ version: string }>(
-        `INSERT INTO sync_users (user_id, epoch, version) VALUES ($1, $2, 1)
-         ON CONFLICT (user_id) DO UPDATE
-           SET epoch = EXCLUDED.epoch, version = sync_users.version + 1, seeded_at = now()
-         RETURNING version`,
-        [userId, epoch],
-      );
-      const version = Number(rows[0]!.version);
+      // Check and lock in one statement. A second seed waits here for the first
+      // to commit, then matches no row and is refused.
+      const { rows } =
+        replaces === null
+          ? await tx.query<{ version: string }>(
+              `INSERT INTO sync_users (user_id, epoch, version) VALUES ($1, $2, 1)
+               ON CONFLICT (user_id) DO NOTHING
+               RETURNING version`,
+              [userId, epoch],
+            )
+          : await tx.query<{ version: string }>(
+              `UPDATE sync_users SET epoch = $2, version = version + 1, seeded_at = now()
+               WHERE user_id = $1 AND epoch = $3
+               RETURNING version`,
+              [userId, epoch, replaces],
+            );
+      if (!rows[0]) {
+        const current = await tx.query<{ epoch: string }>('SELECT epoch FROM sync_users WHERE user_id = $1', [userId]);
+        throw new EpochError(current.rows[0]?.epoch ?? null);
+      }
+      const version = Number(rows[0].version);
 
       for (const table of ['decks', 'cards', 'review_events']) {
         await tx.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);

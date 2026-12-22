@@ -183,7 +183,7 @@ for (const [name, create] of implementations) {
 
     test('a reseed replaces everything and retires the old epoch', async () => {
       const first = await store.seed('b', { ...empty, cards: [card({ id: 'old' })] });
-      const second = await store.seed('b', { ...empty, cards: [card({ id: 'new' })] });
+      const second = await store.seed('b', { ...empty, cards: [card({ id: 'new' })] }, first.epoch);
       assert.notEqual(first.epoch, second.epoch);
 
       await assert.rejects(store.pull('b', first.epoch), (error: unknown) => {
@@ -191,6 +191,26 @@ for (const [name, create] of implementations) {
       });
       const pulled = await store.pull('b', second.epoch);
       assert.deepEqual(pulled.cards.map((c) => c.id), ['new']);
+    });
+
+    test('of several devices seeding at once, exactly one wins', async () => {
+      const race = async (replaces: string | null) => {
+        const results = await Promise.allSettled(
+          ['one', 'two', 'three'].map((id) => store.seed('race', { ...empty, cards: [card({ id })] }, replaces)),
+        );
+        const won = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value.epoch] : []));
+        assert.equal(won.length, 1);
+        for (const result of results) {
+          if (result.status === 'rejected') assert.equal((result.reason as EpochError).epoch, won[0]);
+        }
+        assert.equal((await store.pull('race', won[0]!)).cards.length, 1);
+        return won[0]!;
+      };
+      const first = await race(null);
+      const second = await race(first);
+      await assert.rejects(store.seed('race', empty, first), EpochError);
+      await assert.rejects(store.seed('race-nobody', empty, second), EpochError);
+      assert.equal(await store.getEpoch('race-nobody'), null);
     });
 
     test('an incremental pull returns exactly what changed after the cursor', async () => {
@@ -265,7 +285,7 @@ for (const [name, create] of implementations) {
       assert.deepEqual(await store.getSettings('s2'), {});
 
       // Re-seeding the collection leaves settings alone.
-      await store.seed('s1', empty);
+      await store.seed('s1', empty, await store.getEpoch('s1'));
       assert.deepEqual(await store.getSettings('s1'), expected);
     });
   });

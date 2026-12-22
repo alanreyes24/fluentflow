@@ -42,6 +42,7 @@ const SHELL_DIRS = ['src'];
 /** A deployed export is ~4 MB. Anything far beyond that is not one. */
 const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 const MAX_FILES = 2000;
+/** How long a request may go without receiving anything before it is given up. */
 const REQUEST_TIMEOUT_MS = 30_000;
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -196,8 +197,9 @@ function writeJsonAtomic(file, value) {
  * @param {string} options.shell        this shell's fingerprint
  * @param {string|null} options.source  the hosted app's origin, or null for off
  * @param {typeof fetch} [options.fetch]
+ * @param {number} [options.timeoutMs]  longest silence allowed from the server
  */
-function createWebBundles({ bundledRoot, storeDir, shell, source, fetch: fetchImpl = globalThis.fetch }) {
+function createWebBundles({ bundledRoot, storeDir, shell, source, fetch: fetchImpl = globalThis.fetch, timeoutMs = REQUEST_TIMEOUT_MS }) {
   const origin = normaliseSource(source);
   const bundled = fs.existsSync(path.join(bundledRoot, 'index.html'))
     ? manifestForDirectory(bundledRoot)
@@ -244,13 +246,40 @@ function createWebBundles({ bundledRoot, storeDir, shell, source, fetch: fetchIm
     }
   }
 
-  async function request(url, timeoutMs = REQUEST_TIMEOUT_MS) {
+  /**
+   * Download a whole response. The time limit covers the body as well as the
+   * headers, because a check that never ends blocks every later one. It starts
+   * again with each piece that arrives, so a slow download is not cut off.
+   */
+  async function request(url, silenceMs = timeoutMs) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timer;
+    let giveUp;
+    const silence = new Promise((_, reject) => { giveUp = reject; });
+    silence.catch(() => {});
+    const heard = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        giveUp(Object.assign(new Error('timed out'), { name: 'AbortError' }));
+        controller.abort();
+      }, silenceMs);
+    };
     try {
-      const response = await fetchImpl(url, { signal: controller.signal, cache: 'no-store' });
+      heard();
+      const response = await Promise.race([
+        fetchImpl(url, { signal: controller.signal, cache: 'no-store' }),
+        silence,
+      ]);
       if (!response.ok) throw new Error(`${url} answered HTTP ${response.status}.`);
-      return response;
+      const chunks = [];
+      const reader = response.body?.getReader();
+      while (reader) {
+        heard();
+        const { done, value } = await Promise.race([reader.read(), silence]);
+        if (done) break;
+        chunks.push(value);
+      }
+      return Buffer.concat(chunks);
     } finally {
       clearTimeout(timer);
     }
@@ -285,7 +314,7 @@ function createWebBundles({ bundledRoot, storeDir, shell, source, fetch: fetchIm
       }
 
       const url = `${origin}/${file.path.split('/').map(encodeURIComponent).join('/')}`;
-      const data = Buffer.from(await (await request(url)).arrayBuffer());
+      const data = await request(url);
       if (data.length !== file.size || sha256(data) !== file.sha256) {
         throw new Error(`${file.path} did not match the manifest; the update was discarded.`);
       }
@@ -311,7 +340,7 @@ function createWebBundles({ bundledRoot, storeDir, shell, source, fetch: fetchIm
     }
 
     try {
-      const manifest = parseManifest(await (await request(`${origin}/api/desktop-bundle`, 15_000)).json());
+      const manifest = parseManifest(JSON.parse((await request(`${origin}/api/desktop-bundle`, Math.min(timeoutMs, 15_000))).toString('utf8')));
       const current = pending ?? active;
 
       if (manifest.id === current.id || (manifest.id === bundled.id && current.kind === 'bundled')) {

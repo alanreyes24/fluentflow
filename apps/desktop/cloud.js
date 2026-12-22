@@ -18,8 +18,7 @@
  *
  * **The renderer never sees it.** The preload bridge exposes whether a key is
  * configured and how to replace it; it has no getter. The key is read on this
- * side, used on this side, and the renderer receives finished sentences —
- * exactly as it already does for the local model.
+ * side, used on this side, and the renderer receives finished sentences.
  */
 
 const { app, safeStorage } = require('electron');

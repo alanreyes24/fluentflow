@@ -4,10 +4,9 @@
  * Desktop shell for Windows and macOS.
  *
  * The app is a React web build (Expo's web export). Electron wraps it in a real
- * desktop window on Windows and macOS. The on-device model does not run in the
- * renderer — the web export has no Node runtime and cannot load an inference
- * backend — so inference runs in this process behind the IPC handlers at the
- * bottom of the file. See ai.js for what runs there and why.
+ * desktop window on Windows and macOS. Example sentences, translations and audio
+ * are requested from this process, behind the IPC handlers at the bottom of the
+ * file, because the renderer must never hold the API key. See ai.js.
  *
  * The export is served over a custom `app://` scheme rather than loaded from
  * `file://`. That is not cosmetic:
@@ -488,6 +487,12 @@ function buildMenu() {
   ]);
 }
 
+/** Where the content the app fills in comes from. Shown in both About windows. */
+const ABOUT_CREDITS = [
+  'Example sentences and translations are written by Google Gemini, using your own API key.',
+  'Dictionary data from Wiktionary (CC BY-SA).',
+];
+
 function showAbout() {
   void dialog.showMessageBox(mainWindow ?? undefined, {
     type: 'info',
@@ -498,10 +503,7 @@ function showAbout() {
       '',
       `Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node ${process.versions.node}`,
       '',
-      // Said plainly, because "why are my examples generic?" is the question
-      // this build will be asked most, and on desktop the answer never changes.
-      'Example sentences here are written, not generated: the on-device model',
-      'is a native mobile module and is not part of the desktop build.',
+      ...ABOUT_CREDITS,
     ].join('\n'),
     buttons: ['Close'],
     noLink: true,
@@ -739,9 +741,7 @@ if (isMac) {
     applicationVersion: app.getVersion(),
     version: '',
     copyright: '© 2026 FluentFlow',
-    credits:
-      'On-device model: Qwen2.5-1.5B-Instruct.\n' +
-      'Dictionary data from Wiktionary (CC BY-SA).',
+    credits: ABOUT_CREDITS.join('\n'),
   });
 }
 

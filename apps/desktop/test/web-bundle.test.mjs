@@ -60,14 +60,11 @@ function setup({ bundled, hosted, shell = SHELL }) {
   const fetch = async (url) => {
     requests.push(url);
     const body = served.get(url);
-    return {
-      ok: Boolean(body),
-      status: body ? 200 : 404,
-      json: async () => JSON.parse(body.toString()),
-      arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
-    };
+    if (typeof body === 'function') return new Response(body());
+    return new Response(body ?? null, { status: body ? 200 : 404 });
   };
-  const open = () => createWebBundles({ bundledRoot, storeDir, shell: SHELL, source: ORIGIN, fetch });
+  const open = (options = {}) =>
+    createWebBundles({ bundledRoot, storeDir, shell: SHELL, source: ORIGIN, fetch, ...options });
   return { base, bundledRoot, hostedRoot, storeDir, served, requests, publish, open };
 }
 
@@ -180,6 +177,34 @@ test('discards a download whose file does not match the manifest', async () => {
     assert.equal(bundles.activeRoot(), env.bundledRoot);
     assert.equal(existsSync(join(env.storeDir, 'current.json')), false);
     assert.equal(env.open().activeRoot(), env.bundledRoot);
+  } finally {
+    rmSync(env.base, { recursive: true, force: true });
+  }
+});
+
+test('a download that stalls is given up, and the next check can succeed', async () => {
+  const env = setup({ bundled: BUNDLED, hosted: HOSTED });
+  try {
+    env.publish();
+    const url = `${ORIGIN}/_expo/static/js/web/entry-2.js`;
+    // The headers and a first piece arrive, then nothing more.
+    env.served.set(url, () => new ReadableStream({ start: (stream) => stream.enqueue(Buffer.from('console')) }));
+    const bundles = env.open({ timeoutMs: 200 });
+    const status = await bundles.check();
+    assert.equal(status.state, 'error');
+    assert.match(status.message, /did not answer in time/);
+
+    // Slow but steady is fine: longer than the limit in all, never silent for it.
+    env.served.set(url, () => new ReadableStream({
+      async start(stream) {
+        for (const letter of 'console.log(2)') {
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          stream.enqueue(Buffer.from(letter));
+        }
+        stream.close();
+      },
+    }));
+    assert.equal((await bundles.check()).state, 'ready');
   } finally {
     rmSync(env.base, { recursive: true, force: true });
   }

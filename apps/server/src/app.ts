@@ -395,11 +395,8 @@ export function createApp({ config, store, prepareSpeech = false }: AppDeps): ex
       // A seed replaces everything, so it only happens once unless the caller
       // names the epoch it means to replace. Two devices racing to seed cannot
       // both win, and a stale device cannot wipe out a newer collection.
-      const current = await store.getEpoch(userId);
       const replaces = typeof body.replaceEpoch === 'string' ? body.replaceEpoch : null;
-      if (current !== replaces) throw new EpochError(current);
-
-      const result = await store.seed(userId, records);
+      const result = await store.seed(userId, records, replaces);
       res.json({
         ...result,
         accepted: {
@@ -692,8 +689,27 @@ function errorHandler(error: unknown, _req: Request, res: Response, next: NextFu
     return;
   }
 
+  const unreadable = unreadableRequestStatus(error);
+  if (unreadable) {
+    res.status(unreadable).json({ error: 'invalid_request', message: 'That request could not be read.' });
+    return;
+  }
+
   console.error('[fluentflow] unhandled error', error);
   res.status(500).json({ error: 'internal_error', message: 'Something went wrong.' });
+}
+
+/**
+ * The 4xx status for a request Express or its body parser could not read (bad
+ * JSON, an unknown encoding, a malformed %-escape in the path), or null. Only
+ * those carry a `type` or are a URIError; a provider's error with a `status`
+ * is not the caller's fault and stays a 500.
+ */
+function unreadableRequestStatus(error: unknown): number | null {
+  if (!(error instanceof Error)) return null;
+  const { status, type } = error as Error & { status?: unknown; type?: unknown };
+  if (typeof status !== 'number' || status < 400 || status > 499) return null;
+  return typeof type === 'string' || error instanceof URIError ? status : null;
 }
 
 function isPayloadTooLarge(error: unknown): boolean {

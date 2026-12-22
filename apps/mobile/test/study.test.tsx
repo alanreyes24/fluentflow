@@ -290,6 +290,20 @@ describe('StudyScreen', () => {
     expect((await repository.getCard(first!.id))?.phase).toBe('new');
   });
 
+  it('shows the current wording after an undo, not the one from before the rating', async () => {
+    const [first] = await seed([['hablar', 'to speak'], ['comer', 'to eat']]);
+    await show();
+    await screen.findByText('hablar');
+    await reveal();
+    await fireEvent.press(screen.getByRole('button', { name: 'Good' }));
+    await screen.findByText('comer');
+    await repository.updateCard(first!, { front: 'hablar con' });
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Undo' }));
+    await screen.findByText('hablar con');
+    expect((await repository.getCard(first!.id))?.phase).toBe('new');
+  });
+
   it('suspends a card from the top bar without opening the options, and can undo it', async () => {
     const [first] = await seed([['hablar', 'to speak'], ['comer', 'to eat']]);
     await show();

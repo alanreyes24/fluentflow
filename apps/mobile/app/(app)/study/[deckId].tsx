@@ -383,9 +383,13 @@ export default function StudyScreen() {
       return;
     }
     const card = restored;
-    setQueue(undoState.queue.map((item) =>
-      item.id === card.id ? { ...item, starred: card.starred } : item,
-    ));
+    // Back to the earlier order, but with each card as it is now: the queue may
+    // have picked up edits, stars or examples since.
+    setQueue((current) => {
+      const latest = new Map(current.map((item) => [item.id, item]));
+      latest.set(card.id, card);
+      return undoState.queue.map((item) => latest.get(item.id) ?? item);
+    });
     setIndex(undoState.index);
     setReviewed(undoState.reviewed);
     setLapses(undoState.lapses);

@@ -41,7 +41,7 @@
  */
 
 const { existsSync, readdirSync } = require('node:fs');
-const { appendFile, mkdir, readFile, writeFile } = require('node:fs/promises');
+const { appendFile, mkdir, readFile, rename, rm, writeFile } = require('node:fs/promises');
 const crypto = require('node:crypto');
 const { app } = require('electron');
 const path = require('node:path');
@@ -239,6 +239,22 @@ function recordingPath(core, text, language) {
   return { name, file: path.join(speechCacheDir(), `${name}.recording`) };
 }
 
+/**
+ * Save a clip so that it is either all there or not there at all. Any file
+ * under its final name counts as finished and is never made again, so one cut
+ * short by quitting or a full disk would stay broken for good.
+ */
+async function writeClip(file, audio) {
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, audio);
+    await rename(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 /** Keep a deck's own recordings (handed over by the importer) on disk. */
 async function saveRecordings(recordings) {
   const core = await loadCore();
@@ -246,7 +262,7 @@ async function saveRecordings(recordings) {
   let saved = 0;
   for (const recording of recordings ?? []) {
     if (!recording?.text || !(recording.audio instanceof Uint8Array)) continue;
-    await writeFile(recordingPath(core, recording.text, recording.language).file, recording.audio);
+    await writeClip(recordingPath(core, recording.text, recording.language).file, recording.audio);
     saved++;
   }
   return saved;
@@ -319,7 +335,7 @@ async function speech({ text, language, voice }) {
         )
       : await core.synthesizeSpeech({ apiKey: cloud.apiKey(), model, voice: chosenVoice }, text, language);
     await mkdir(dir, { recursive: true });
-    await writeFile(file, clip.audio);
+    await writeClip(file, clip.audio);
     return clip.audio;
   })();
   speechInFlight.set(name, work);

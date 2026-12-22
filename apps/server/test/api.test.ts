@@ -832,3 +832,14 @@ test('the undone mark on a review survives validation', async () => {
   const pulled = await (await call(`/api/sync/pull?epoch=${epoch}`, { user })).json();
   assert.equal(pulled.reviewEvents[0].undone, true);
 });
+
+test('a request that cannot be read is the caller\'s mistake, not a server error', async () => {
+  const broken = await call('/api/sync/push', {
+    method: 'POST',
+    user: 'garbled',
+    headers: { 'content-type': 'application/json' },
+    body: '{"cards": [',
+  });
+  assert.equal(broken.status, 400);
+  assert.equal((await broken.json()).error, 'invalid_request');
+});

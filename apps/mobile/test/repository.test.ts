@@ -293,6 +293,29 @@ describe('Repository', () => {
     expect((await repository.getCard(card.id))?.starred).toBe(true);
   });
 
+  it('keeps content that changed while a card was on screen, through a rating and its undo', async () => {
+    const { repository } = context;
+    const deck = await repository.createDeck('u1', 'Spanish', 'es');
+    const shown = await repository.addCard('u1', deck, 'hablar', 'to speak');
+    await repository.updateCard(shown, { examples: ['Hablo mucho.'], exampleTranslations: ['I talk a lot.'] });
+
+    // The study screen still holds the copy from before the examples arrived.
+    const rated = await repository.rateCard(shown, 'good');
+    expect(rated.examples).toEqual(['Hablo mucho.']);
+    expect((await repository.getCard(shown.id))?.examples).toEqual(['Hablo mucho.']);
+
+    await repository.updateCard(rated, { back: 'to talk' });
+    const restored = await repository.undoLastReview('u1');
+    expect(restored).toMatchObject({ back: 'to talk', examples: ['Hablo mucho.'], repetitions: 0, phase: 'new' });
+    expect(restored?.introducedAt).toBeUndefined();
+    expect(restored?.stability).toBeUndefined();
+
+    await repository.buryCard(shown);
+    const suspended = await repository.suspendCard(shown);
+    expect(suspended).toMatchObject({ back: 'to talk', suspended: true });
+    expect(suspended.buriedUntil).toBeTruthy();
+  });
+
   it('buries and suspends cards out of the due queue', async () => {
     const { repository } = context;
     const deck = await repository.createDeck('u1', 'Spanish', 'es');

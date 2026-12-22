@@ -76,8 +76,13 @@ export class MemoryStore implements Store {
     return this.users.get(userId)?.epoch ?? null;
   }
 
-  async seed(userId: string, records: SyncRecords): Promise<{ epoch: string; cursor: string }> {
+  async seed(
+    userId: string,
+    records: SyncRecords,
+    replaces: string | null = null,
+  ): Promise<{ epoch: string; cursor: string }> {
     const previous = this.users.get(userId);
+    if ((previous?.epoch ?? null) !== replaces) throw new EpochError(previous?.epoch ?? null);
     const data: UserData = {
       epoch: randomUUID(),
       version: (previous?.version ?? 0) + 1,

@@ -272,6 +272,7 @@ export class SyncEngine {
 
   /** What is worth sending: everything but records refused as they are now. */
   private withoutRefused(pending: SyncRecords): SyncRecords {
+    if (this.refused.size === 0) return pending;
     const current = new Map(versions(pending));
     // Forget refusals of records that have changed since, or are gone.
     for (const [key, refusal] of this.refused) {
@@ -372,11 +373,14 @@ export class SyncEngine {
   }
 }
 
-/** Each record's key, and a value that changes whenever its content does. */
+/**
+ * Each record's key, and a value that changes whenever its content does. Not
+ * `lastModified`: an edit can carry the same time as the copy it replaces.
+ */
 function versions({ decks, cards, reviewEvents }: SyncRecords): [string, string][] {
   return [
-    ...decks.map((deck): [string, string] => [`deck:${deck.id}`, deck.lastModified]),
-    ...cards.map((card): [string, string] => [`card:${card.id}`, card.lastModified]),
+    ...decks.map((deck): [string, string] => [`deck:${deck.id}`, JSON.stringify(deck)]),
+    ...cards.map((card): [string, string] => [`card:${card.id}`, JSON.stringify(card)]),
     ...reviewEvents.map((event): [string, string] => [`reviewEvent:${event.eventId}`, event.undone ? 'undone' : 'kept']),
   ];
 }

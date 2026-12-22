@@ -379,7 +379,8 @@ describe('sync engine', () => {
       await desktop.engine.sync();
       expect(server.pushes).toBe(pushes);
 
-      await desktop.repository.updateCard(bad, { front: 'malvado' });
+      // Even an edit stamped with the very same time counts as a change.
+      await desktop.repository.updateCard(bad, { front: 'malvado' }, new Date(bad.lastModified));
       await desktop.engine.sync();
       expect(server.cards.has(bad.id)).toBe(true);
       expect(desktop.statuses.at(-1)).toMatchObject({ state: 'idle', pending: 0, error: null });

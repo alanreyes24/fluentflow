@@ -41,8 +41,14 @@ export interface PushResult {
 export interface Store {
   /** The current epoch, or null if the user's collection was never seeded. */
   getEpoch(userId: string): Promise<string | null>;
-  /** Replace the user's whole collection and start a new epoch. */
-  seed(userId: string, records: SyncRecords): Promise<{ epoch: string; cursor: string }>;
+  /**
+   * Replace the user's whole collection and start a new epoch.
+   *
+   * `replaces` is the epoch the caller means to replace, null for a first
+   * upload. Throws {@link EpochError} if that is not the current one. The check
+   * and the write are one step, so of two devices seeding at once only one wins.
+   */
+  seed(userId: string, records: SyncRecords, replaces?: string | null): Promise<{ epoch: string; cursor: string }>;
   /**
    * Last-write-wins upsert. Must be idempotent: clients retry after a lost
    * reply. Throws {@link EpochError} unless `epoch` is the current one.

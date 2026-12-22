@@ -343,11 +343,11 @@ export class Repository {
     return card;
   }
 
-  async updateCard(card: Card, changes: Partial<Card>): Promise<Card> {
+  async updateCard(card: Card, changes: Partial<Card>, now: Date = new Date()): Promise<Card> {
     // Async example generation and editors can hold a pre-review snapshot.
     // Patch only the requested columns in one statement: writing that snapshot
     // back would reset the schedule and the day's new-card allowance.
-    const patch = touch({ ...card, ...changes });
+    const patch = touch({ ...card, ...changes }, now);
     const columns = CARD_UPDATE_COLUMNS.filter((key) =>
       key === 'lastModified' || key === 'syncStatus' || Object.prototype.hasOwnProperty.call(changes, key),
     );
@@ -378,6 +378,10 @@ export class Repository {
   /**
    * Apply a review: update scheduling, and record it for the stats screen.
    * The deck decides which scheduler runs (FSRS unless it picked SM-2).
+   *
+   * Only the schedule is written. The caller's copy can be older than the
+   * stored card (examples that arrived while it was on screen, an edit synced
+   * from another device), and saving it whole would put the old content back.
    */
   async rateCard(card: Card, rating: RatingName, now: Date = new Date()): Promise<Card> {
     const [deck, settings] = await Promise.all([this.getDeck(card.deckId), this.getSettings(card.userId)]);
@@ -393,8 +397,9 @@ export class Repository {
         ? now.toISOString()
         : card.introducedAt;
     const withIntroduction = introducedAt ? { ...reviewed, introducedAt } : reviewed;
+    let saved = withIntroduction;
     await this.transaction(async () => {
-      await this.writeCards([withIntroduction]);
+      saved = await this.updateCard(card, scheduleOf(withIntroduction), now);
       await this.db.runAsync(
         `INSERT INTO review_log (eventId, cardId, userId, rating, interval, easeFactor, reviewedAt, syncStatus, previousState)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
@@ -408,7 +413,7 @@ export class Repository {
         JSON.stringify(card),
       );
     });
-    return withIntroduction;
+    return saved;
   }
 
   /**
@@ -562,27 +567,19 @@ export class Repository {
   }
 
   async buryCard(card: Card, now: Date = new Date()): Promise<Card> {
-    const buried = touch({ ...card, buriedUntil: addCollectionDays(collectionDayKey(now), 1) });
-    await this.saveCards([buried]);
-    return buried;
+    return this.updateCard(card, { buriedUntil: addCollectionDays(collectionDayKey(now), 1) });
   }
 
   async unburyCard(card: Card): Promise<Card> {
-    const updated = touch({ ...card, buriedUntil: undefined });
-    await this.saveCards([updated]);
-    return updated;
+    return this.updateCard(card, { buriedUntil: undefined });
   }
 
   async suspendCard(card: Card): Promise<Card> {
-    const updated = touch({ ...card, suspended: true });
-    await this.saveCards([updated]);
-    return updated;
+    return this.updateCard(card, { suspended: true });
   }
 
   async unsuspendCard(card: Card): Promise<Card> {
-    const updated = touch({ ...card, suspended: false });
-    await this.saveCards([updated]);
-    return updated;
+    return this.updateCard(card, { suspended: false });
   }
 
   /** Apply one safe content/status patch to several selected cards. */
@@ -597,8 +594,8 @@ export class Repository {
    * Undo the latest review, whether or not it has been uploaded yet.
    *
    * Sync pushes every few seconds, so refusing once a review had synced made
-   * undo work only when pressed quickly. The card itself is restored either
-   * way: the restored copy is newer than the rated one, so it wins on the
+   * undo work only when pressed quickly. The card's schedule is restored either
+   * way, leaving edits, stars and examples added since alone: the restored copy is newer than the rated one, so it wins on the
    * server too. The log row is marked undone rather than deleted, and queued
    * again, so the server and every other device stop counting the answer. That
    * holds for a row not marked as sent yet too: a push may be carrying it now.
@@ -613,10 +610,10 @@ export class Repository {
     if (!row) return null;
     const previous = parseCardSnapshot(row.previousState);
     if (!previous) return null;
-    const current = await this.getCard(previous.id);
-    const restored = touch({ ...previous, starred: current?.starred ?? false, suspended: previous.suspended ?? false }, now);
+    if (!(await this.getCard(previous.id))) return null;
+    let restored = previous;
     await this.transaction(async () => {
-      await this.writeCards([restored]);
+      restored = await this.updateCard(previous, scheduleOf(previous), now);
       await this.db.runAsync(
         "UPDATE review_log SET undone = 1, previousState = NULL, syncStatus = 'pending' WHERE id = ?",
         row.id,
@@ -1330,6 +1327,31 @@ const CARD_UPDATE_COLUMNS = [
   'nextReview', 'status', 'lastModified', 'syncStatus', 'deleted', 'starred', 'tags',
   'stability', 'difficulty', 'lastReviewedAt',
 ] as const satisfies readonly (keyof Card)[];
+
+/**
+ * The part of a card a review changes, with every column present so that
+ * undoing one also clears what the review set. The defaults match `writeCards`.
+ */
+function scheduleOf(card: Card): Partial<Card> {
+  return {
+    interval: card.interval,
+    easeFactor: card.easeFactor,
+    repetitions: card.repetitions,
+    phase: card.phase ?? 'new',
+    lapses: card.lapses ?? 0,
+    learningStep: card.learningStep ?? 0,
+    leech: card.leech ?? false,
+    introducedAt: card.introducedAt,
+    dueDay: card.dueDay,
+    buriedUntil: card.buriedUntil,
+    suspended: card.suspended ?? false,
+    nextReview: card.nextReview,
+    status: card.status,
+    stability: finiteOrNull(card.stability) ?? undefined,
+    difficulty: finiteOrNull(card.difficulty) ?? undefined,
+    lastReviewedAt: card.lastReviewedAt,
+  };
+}
 
 interface DeckRow {
   id: string;
