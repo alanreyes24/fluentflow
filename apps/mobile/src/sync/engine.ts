@@ -1,6 +1,6 @@
 import type { UserSettings } from '@fluentflow/core';
 import type { Repository } from '../db/repository';
-import { EndpointMissingError, EpochMismatchError, pushBatches, type InvalidRecord, type SyncRecords, type SyncRemote } from './remote';
+import { EndpointMissingError, EpochMismatchError, pushBatches, splitForSeed, type InvalidRecord, type SyncRecords, type SyncRemote } from './remote';
 
 /**
  * The sync engine.
@@ -93,6 +93,8 @@ export class SyncEngine {
   private disposed = false;
   private timers: ReturnType<typeof setInterval>[] = [];
   private lastCycleAt = 0;
+  /** Cycles that have failed in a row; spaces out the poll's retries. */
+  private failures = 0;
 
   constructor(options: SyncEngineOptions) {
     this.repository = options.repository;
@@ -186,6 +188,7 @@ export class SyncEngine {
       await this.exchangeSettings(this.remote);
       // The server answered, whatever the platform last said.
       this.online = true;
+      this.failures = 0;
 
       await this.refreshPendingCount();
       if (waiting) return this.emit({ state: 'waiting', error: null });
@@ -195,6 +198,7 @@ export class SyncEngine {
       return this.emit({ state: problem ? 'error' : 'idle', lastSyncedAt: now, error: problem });
     } catch (error) {
       if (this.disposed) return this.status;
+      this.failures++;
       await this.refreshPendingCount();
       const message = error instanceof Error ? error.message : String(error);
       // A network failure is not an error state the user needs to act on; it is
@@ -212,13 +216,18 @@ export class SyncEngine {
   private async tick(): Promise<void> {
     if (this.disposed || this.running) return;
     await this.refreshPendingCount();
-    const due = Date.now() - this.lastCycleAt >= this.pullIntervalMs;
+    const elapsed = Date.now() - this.lastCycleAt;
+    const due = elapsed >= this.pullIntervalMs;
     if (!this.online) {
       if (due) await this.sync({ probe: true });
       return;
     }
     // A refused record stays pending, and must not cause a push every tick.
-    if (this.status.pending > this.refused.size || due) await this.sync();
+    const waiting = this.status.pending > this.refused.size;
+    // While the server is failing, wait twice as long after each attempt, up to
+    // the pull interval, instead of resending the same upload every tick.
+    const rested = this.failures === 0 || elapsed >= this.pushIntervalMs * 2 ** this.failures;
+    if ((waiting && rested) || due) await this.sync();
   }
 
   /**
@@ -340,11 +349,19 @@ export class SyncEngine {
       // of the device holding the real collection.
       if (!this.canSeed && records.cards.length === 0) return { cardsApplied: false, waiting: true };
       this.assertRunning();
-      const seeded = await remote.seed(records);
-      const stored = this.noteRefused(records, seeded.invalid);
+      // The server caps a request's size, so a large collection is created
+      // with its first part and the rest follows as ordinary pushes.
+      const { first, complete } = splitForSeed(records);
+      // Queued before the request: if its answer is lost, the next cycle finds
+      // a collection on the server and adopts it, and must keep the rest.
+      if (!complete) await this.repository.markAllUnsent(this.userId);
+      this.assertRunning();
+      const seeded = await remote.seed(first);
+      const stored = this.noteRefused(first, seeded.invalid);
       await this.repository.markSynced(stored.decks, stored.cards, stored.reviewEvents);
       await this.repository.setSyncMeta(this.userId, { epoch: seeded.epoch, cursor: seeded.cursor });
-      // Anything changed during the upload is still pending; send it now.
+      // The rest of a large collection, and anything changed during the upload,
+      // is still pending; send it now.
       this.rerunRequested = true;
       return { cardsApplied: false, waiting: false };
     }

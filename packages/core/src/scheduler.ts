@@ -857,7 +857,7 @@ export function reviewCard(card: Card, rating: RatingName, options: ReviewOption
   const result = review(schedulingStateFor(card), rating, {
     ...options,
     now,
-    random: options.random ?? fuzzRandomForCard(card.id),
+    random: options.random ?? fuzzRandomForCard(card.id, card.repetitions),
   });
   return {
     ...card,
@@ -882,14 +882,23 @@ export function reviewCard(card: Card, rating: RatingName, options: ReviewOption
   };
 }
 
-/** Stable per-card fuzz source so the interval preview and saved answer agree. */
-export function fuzzRandomForCard(cardId: string): () => number {
-  cardId = String(cardId ?? '');
+/**
+ * Fuzz source for one answer to one card, so the interval preview and the saved
+ * answer agree. As in Anki, the answer count is part of the seed: seeded by the
+ * card alone, a card would draw the same end of the window at every review.
+ */
+export function fuzzRandomForCard(cardId: string, repetitions: number): () => number {
+  const seed = `${cardId ?? ''}:${repetitions ?? 0}`;
   let hash = 2166136261;
-  for (let i = 0; i < cardId.length; i++) {
-    hash ^= cardId.charCodeAt(i);
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
+  // FNV barely spreads its last characters, which are all that change between
+  // reviews; without this mix, consecutive draws would land close together.
+  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+  hash ^= hash >>> 16;
   return () => (hash >>> 0) / 4_294_967_296;
 }
 

@@ -225,6 +225,27 @@ export function pushBatches(records: SyncRecords): SyncRecords[] {
   ];
 }
 
+/**
+ * How much of a collection the seed request carries, in characters of JSON.
+ * Well under the server's 25 MB cap even when every character takes three
+ * bytes, and small enough to finish within {@link REQUEST_TIMEOUT_MS}.
+ */
+export const SEED_MAX_CHARACTERS = 5_000_000;
+
+/** The part of a collection to seed with, decks first, and whether that is all of it. */
+export function splitForSeed(
+  records: SyncRecords,
+  maxCharacters = SEED_MAX_CHARACTERS,
+): { first: SyncRecords; complete: boolean } {
+  let room = maxCharacters;
+  const take = <T>(items: T[]): T[] => {
+    const end = items.findIndex((item) => (room -= JSON.stringify(item).length + 1) < 0);
+    return end === -1 ? items : items.slice(0, end);
+  };
+  const first = { decks: take(records.decks), cards: take(records.cards), reviewEvents: take(records.reviewEvents) };
+  return { first, complete: room >= 0 };
+}
+
 function slice<T>(items: T[]): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += PUSH_BATCH) out.push(items.slice(i, i + PUSH_BATCH));

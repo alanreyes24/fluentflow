@@ -508,6 +508,125 @@ describe('sync engine', () => {
   });
 });
 
+describe('a failing server', () => {
+  it('is asked less and less often, and at once when the user asks', async () => {
+    jest.useFakeTimers();
+    const { repository, close } = await createTestRepository();
+    const server = new FakeServer();
+    server.reseed({ decks: [], cards: [], reviewEvents: [] });
+    let broken = false;
+    let attempts = 0;
+    const engine = new SyncEngine({
+      repository,
+      userId: USER,
+      cloudEnabled: true,
+      canSeed: true,
+      onStatus: () => {},
+      remote: async () => {
+        const remote = server.remote();
+        return {
+          ...remote,
+          push: async (epoch, records) => {
+            attempts++;
+            if (broken) throw new Error('Something went wrong.');
+            return remote.push(epoch, records);
+          },
+        };
+      },
+    });
+    try {
+      await engine.start();
+      broken = true;
+      await studied(repository);
+      await jest.advanceTimersByTimeAsync(60_000);
+      // Every three seconds would be twenty.
+      expect(attempts).toBeGreaterThanOrEqual(3);
+      expect(attempts).toBeLessThanOrEqual(5);
+
+      broken = false;
+      await engine.sync();
+      expect(await repository.countPending(USER)).toBe(0);
+
+      // Recovered: the next change goes up on the next tick again.
+      await repository.createDeck(USER, 'Next', 'es');
+      await jest.advanceTimersByTimeAsync(3_000);
+      expect(await repository.countPending(USER)).toBe(0);
+    } finally {
+      engine.dispose();
+      await close();
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe('a collection too large for one request', () => {
+  /** Three cards of about 2.4 million characters each: two fit in a seed. */
+  async function large(repository: Repository) {
+    const made = await studied(repository);
+    const examples = ['x'.repeat(2_400_000)];
+    await repository.updateCard(made.hablar, { examples });
+    await repository.updateCard(made.comer, { examples });
+    const dormir = await repository.addCard(USER, made.deck, 'dormir', 'to sleep', examples);
+    return { ...made, dormir };
+  }
+
+  it('is created with what fits, and the rest is pushed', async () => {
+    const server = new FakeServer();
+    const desktop = await setup(server, true);
+    try {
+      await large(desktop.repository);
+      // Already uploaded once, to a server that has since been emptied.
+      await desktop.repository.markAllSynced(USER);
+      const remote = server.remote();
+      const seeded: number[] = [];
+      jest.spyOn(server, 'remote').mockReturnValue({
+        ...remote,
+        seed: async (records, replace) => {
+          seeded.push(JSON.stringify(records).length);
+          return remote.seed(records, replace);
+        },
+      });
+      await desktop.engine.start();
+
+      expect(seeded).toHaveLength(1);
+      expect(seeded[0]).toBeLessThan(5_100_000);
+      expect(server.cards.size).toBe(3);
+      expect(server.events.size).toBe(1);
+      expect(desktop.statuses.at(-1)).toMatchObject({ state: 'idle', pending: 0 });
+    } finally {
+      await desktop.close();
+    }
+  });
+
+  it('keeps the rest when the answer to the first request is lost', async () => {
+    const server = new FakeServer();
+    const desktop = await setup(server, true);
+    try {
+      await large(desktop.repository);
+      const remote = server.remote();
+      let lose = true;
+      jest.spyOn(server, 'remote').mockReturnValue({
+        ...remote,
+        seed: async (records, replace) => {
+          const answer = await remote.seed(records, replace);
+          if (lose) { lose = false; throw new SyncTimeoutError('/api/sync/seed'); }
+          return answer;
+        },
+      });
+      await desktop.engine.start();
+      expect(server.cards.size).toBe(2);
+      await desktop.engine.sync();
+
+      expect(await desktop.repository.listAllCards(USER)).toHaveLength(3);
+      expect(server.cards.size).toBe(3);
+      expect(server.events.size).toBe(1);
+      expect(desktop.statuses.at(-1)).toMatchObject({ state: 'idle', pending: 0 });
+    } finally {
+      await desktop.close();
+    }
+  });
+});
+
 describe('two devices changing the same collection', () => {
   const at = (minutes: number) => new Date(Date.now() + minutes * 60_000);
 

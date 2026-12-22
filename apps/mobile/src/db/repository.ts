@@ -1079,6 +1079,18 @@ export class Repository {
     };
   }
 
+  /**
+   * Queue the whole account for upload, as records the server has never been
+   * offered, so {@link replaceWithServerCopy} keeps whatever has not gone up.
+   */
+  async markAllUnsent(userId: string): Promise<void> {
+    await this.transaction(async () => {
+      for (const table of ['decks', 'cards', 'review_log']) {
+        await this.db.runAsync(`UPDATE ${table} SET syncStatus = 'pending', claimed = 1 WHERE userId = ?`, userId);
+      }
+    });
+  }
+
   /** Mark the whole account as matching the server, after a seed. */
   async markAllSynced(userId: string): Promise<void> {
     await this.transaction(async () => {

@@ -287,11 +287,15 @@ export async function migrate(db: SQLiteDatabase): Promise<void> {
     if (!migration) break;
     await db.withTransactionAsync(async () => {
       await migration(db);
+      // Inside the transaction, so a step and the record that it ran are saved
+      // together. Apart, a crash between them would run the step again, which
+      // fails on the columns it already added and stops the app opening.
+      //
+      // PRAGMA does not accept bound parameters, and `version` is a loop counter
+      // over a fixed-length array, so interpolation is safe here.
+      await db.execAsync(`PRAGMA user_version = ${version + 1}`);
     });
     version++;
-    // PRAGMA does not accept bound parameters, and `version` is a loop counter
-    // over a fixed-length array, so interpolation is safe here.
-    await db.execAsync(`PRAGMA user_version = ${version}`);
   }
 }
 

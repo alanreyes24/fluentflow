@@ -317,11 +317,24 @@ test('the saved answer and interval preview use the same per-card fuzz draw', ()
   };
   const preview = review(schedulingStateFor(card), 'good', {
     now: NOW,
-    random: fuzzRandomForCard(card.id),
+    random: fuzzRandomForCard(card.id, card.repetitions),
   });
   const saved = reviewCard(card, 'good', { now: NOW });
   assert.equal(saved.interval, preview.interval);
   assert.equal(saved.nextReview, preview.nextReview);
+});
+
+test('a card draws a different fuzz at each review, across the whole range', () => {
+  for (const id of ['stable-card', 'c1', '3f0c9a52-7d1e-4b8e-9b61-0a6f6f1f2c11']) {
+    const draws = Array.from({ length: 200 }, (_, repetitions) => fuzzRandomForCard(id, repetitions)());
+    assert.ok(draws.every((draw) => draw >= 0 && draw < 1));
+    const mean = draws.reduce((sum, draw) => sum + draw, 0) / draws.length;
+    assert.ok(mean > 0.4 && mean < 0.6, `mean draw for ${id} was ${mean}`);
+    // Neighbouring reviews must not draw alike, or the skew would only drift.
+    const steps = draws.slice(1).map((draw, i) => Math.abs(draw - draws[i]));
+    const step = steps.reduce((sum, value) => sum + value, 0) / steps.length;
+    assert.ok(step > 0.25, `mean step for ${id} was ${step}`);
+  }
 });
 
 test('a card written before the Anki scheduler is given a phase', () => {

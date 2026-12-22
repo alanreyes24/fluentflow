@@ -308,7 +308,7 @@ export default function StudyScreen() {
         // but a preview that changed on every render — or disagreed with the
         // button beside it — would read as a bug.
         const answer = review(state, rating, {
-          random: fuzzRandomForCard(card.id),
+          random: fuzzRandomForCard(card.id, state.repetitions),
           algorithm: scheduling.algorithm,
           desiredRetention: scheduling.desiredRetention,
           ...(fsrsParameters ? { parameters: fsrsParameters } : {}),
@@ -408,7 +408,9 @@ export default function StudyScreen() {
       if (action === 'bury') await repository.buryCard(card);
       else await repository.suspendCard(card);
       setUndoState({ queue, index, reviewed, lapses, kind: action, cardId: card.id });
-      setQueue((current) => current.filter((item) => item.id !== card.id));
+      // Only from here on: dropping a copy answered earlier in the session would
+      // shift the queue under `index` and skip the next card.
+      setQueue((current) => current.filter((item, position) => position < index || item.id !== card.id));
       setRevealed(false);
       setExamples(null);
       setToolsOpen(false);

@@ -294,21 +294,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(
     async (email: string, password: string) => {
       if (!auth) throw new Error('Cloud sync is not configured in this build.');
-      const previous = user;
       const account = await auth.signIn(email, password);
-      await claimAnonymousData(repository, previous, account.uid);
+      await claimAnonymousData(repository, account.uid);
     },
-    [auth, repository, user],
+    [auth, repository],
   );
 
   const register = useCallback(
     async (email: string, password: string) => {
       if (!auth) throw new Error('Cloud sync is not configured in this build.');
-      const previous = user;
       const account = await auth.register(email, password);
-      await claimAnonymousData(repository, previous, account.uid);
+      await claimAnonymousData(repository, account.uid);
     },
-    [auth, repository, user],
+    [auth, repository],
   );
 
   const continueOffline = useCallback(() => {
@@ -601,18 +599,13 @@ function delay(ms: number): Promise<void> {
 /**
  * Move decks and cards studied before sign-in onto the new account.
  *
- * Skipped when the previous session was already a real account: that data
- * belongs to the other user and re-homing it would leak it across accounts.
+ * Looks for them at every sign-in rather than only when this session was the
+ * one working without an account: that choice is not remembered, so after a
+ * restart the app opens on the sign-in screen with those cards still here.
+ * Only rows under {@link LOCAL_USER_ID} move, never another account's.
  */
-async function claimAnonymousData(
-  repository: Repository | null,
-  previous: AuthUser | null,
-  newUserId: string,
-): Promise<void> {
-  if (!repository) return;
-  if (!previous?.anonymous) return;
-  if (previous.id === newUserId) return;
-  await repository.claimLocalData(previous.id, newUserId);
+async function claimAnonymousData(repository: Repository | null, newUserId: string): Promise<void> {
+  await repository?.claimLocalData(LOCAL_USER_ID, newUserId);
 }
 
 /**

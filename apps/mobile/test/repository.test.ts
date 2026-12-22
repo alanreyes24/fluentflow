@@ -1,8 +1,8 @@
-import { createTestRepository } from './fakes/database';
+import { createTestDatabase, createTestRepository } from './fakes/database';
 import { FSRS_DEFAULT_PARAMETERS, collectionDayKey } from '@fluentflow/core';
 import { Repository } from '../src/db/repository';
 import { optimizeFsrsForAccount } from '../src/state/fsrs-optimize';
-import { SCHEMA_VERSION } from '../src/db/schema';
+import { SCHEMA_VERSION, migrate } from '../src/db/schema';
 
 /**
  * The repository against a real SQLite database.
@@ -27,6 +27,23 @@ describe('Repository', () => {
       'PRAGMA user_version',
     );
     expect(row?.user_version).toBe(SCHEMA_VERSION);
+  });
+
+  it('can finish an upgrade that was interrupted before its version was saved', async () => {
+    const database = createTestDatabase();
+    const exec = database.execAsync.bind(database);
+    // Stops partway through, just as step 5 has added its columns.
+    database.execAsync = async (sql: string) => {
+      if (/user_version = 5\b/.test(sql)) throw new Error('interrupted');
+      await exec(sql);
+    };
+    await expect(migrate(database)).rejects.toThrow('interrupted');
+
+    database.execAsync = exec;
+    await migrate(database);
+    const row = await database.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+    expect(row?.user_version).toBe(SCHEMA_VERSION);
+    await database.closeAsync();
   });
 
   it('round-trips a deck and its cards', async () => {

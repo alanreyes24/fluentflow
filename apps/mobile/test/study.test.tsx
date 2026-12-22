@@ -319,6 +319,22 @@ describe('StudyScreen', () => {
     expect((await repository.getCard(first!.id))?.suspended).toBeFalsy();
   });
 
+  it('does not skip a card when suspending one already answered this session', async () => {
+    await seed([['hablar', 'to speak'], ['comer', 'to eat'], ['vivir', 'to live']]);
+    await show();
+    for (const front of ['hablar', 'comer', 'vivir']) {
+      await screen.findByText(front);
+      await reveal();
+      await fireEvent.press(screen.getByRole('button', { name: 'Good' }));
+    }
+    // Second time round: hablar, comer, vivir are queued again in that order.
+    await screen.findByText('hablar');
+    await screen.findByText('4 / 6');
+    await fireEvent.press(screen.getByRole('button', { name: 'Suspend card' }));
+    await screen.findByText('comer');
+    expect(screen.getByText('4 / 5')).toBeTruthy();
+  });
+
   it('accepts only one rating while the save is pending', async () => {
     await seed([['hablar', 'to speak'], ['comer', 'to eat'], ['vivir', 'to live']]);
     const original = repository.rateCard.bind(repository);
