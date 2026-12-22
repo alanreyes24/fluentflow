@@ -9,7 +9,7 @@ import { SyncIndicator } from '../src/ui/SyncIndicator';
 import { Repository } from '../src/db/repository';
 import { createTestRepository } from './fakes/database';
 import { AppContext } from '../src/state/app';
-import { createAppState, mockRouter, mockSearchParams, renderScreen, TEST_USER } from './setup';
+import { createAppState, mockFocused, mockRouter, mockSearchParams, renderScreen, TEST_USER } from './setup';
 
 /**
  * The deck list, the toolbar under it, and the offline indicator in that
@@ -126,6 +126,30 @@ describe('DecksScreen', () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 300)));
 
     expect(refreshes).toBe(1);
+  });
+
+  it('loads nothing while another screen covers it, and catches up on return', async () => {
+    const deck = await repository.createDeck(TEST_USER.id, 'Spanish', 'es');
+    const first = await repository.addCard(TEST_USER.id, deck, 'hablar', 'to speak');
+    await repository.addCard(TEST_USER.id, deck, 'comer', 'to eat');
+    const decks = () => repository.listDecks(TEST_USER.id);
+    const load = jest.spyOn(repository, 'homeOverview');
+    const { updateState } = await renderScreen(<DecksScreen />, { repository, decks: await decks() });
+    await screen.findByText('New 2');
+
+    // A study session opens on top and answers a card.
+    mockFocused.current = false;
+    await updateState({});
+    const before = load.mock.calls.length;
+    await repository.rateCard(first, 'good');
+    await updateState({ decks: await decks() });
+    await updateState({ decks: await decks() });
+    expect(load).toHaveBeenCalledTimes(before);
+
+    mockFocused.current = true;
+    await updateState({ refreshDecks: async () => { await updateState({ decks: await decks() }); } });
+    await screen.findByText('New 1');
+    expect(load).toHaveBeenCalledTimes(before + 1);
   });
 
   it('breaks a deck down into new, learning and mastered', async () => {

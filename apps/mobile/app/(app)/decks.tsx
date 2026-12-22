@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import {
@@ -56,40 +56,25 @@ export default function DecksScreen() {
     forecast: { day: string; count: number }[];
     today: string;
   } | null>(null);
+  // The navigator keeps this screen mounted under a study session, and every
+  // answer there refreshes `decks`. Nobody can see the counts then, so nothing
+  // is loaded until the screen is back in front.
+  const focused = useRef(true);
+  const latestLoad = useRef(0);
   const loadProgress = useCallback(async () => {
-    if (!repository) return;
-    const entries = await Promise.all(
-      decks.map(async (deck) => {
-        const [deckProgress, queue] = await Promise.all([
-          repository.deckProgress(deck.id),
-          repository.studyQueue(
-            deck.id,
-            new Date(),
-            200,
-            deck.newCardsPerDay,
-            deck.maxReviewsPerDay,
-          ),
-        ]);
-        return [deck.id, {
-          ...deckProgress,
-          due: queue.cards.length,
-          pendingLearning: queue.pendingLearning,
-          nextLearningAt: queue.nextLearningAt,
-        }] as const;
-      }),
-    );
-    setProgress(Object.fromEntries(entries));
-
-    if (user) {
-      const stats = await repository.studyStats(user.id);
-      const today = collectionDayKey();
-      setStreakData({
-        streak: studyStreak(stats.days, today),
-        days: stats.days,
-        forecast: stats.forecast,
-        today,
-      });
-    }
+    if (!repository || !user || !focused.current) return;
+    const load = ++latestLoad.current;
+    const overview = await repository.homeOverview(user.id, decks);
+    // A newer load has started; its answer is the one to show.
+    if (load !== latestLoad.current) return;
+    setProgress(overview.progress);
+    const today = collectionDayKey();
+    setStreakData({
+      streak: studyStreak(overview.days, today),
+      days: overview.days,
+      forecast: overview.forecast,
+      today,
+    });
   }, [repository, decks, user]);
 
   useEffect(() => {
@@ -103,7 +88,11 @@ export default function DecksScreen() {
   // refresh, an endless refresh → new decks → refresh loop while focused.
   useFocusEffect(
     useCallback(() => {
+      focused.current = true;
       void refreshDecks();
+      return () => {
+        focused.current = false;
+      };
     }, [refreshDecks]),
   );
 

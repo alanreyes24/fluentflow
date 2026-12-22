@@ -105,6 +105,9 @@ export const mockSearchParams: { current: Record<string, string | undefined> } =
 /** Which route the shell thinks is open, for anything that marks itself selected. */
 export const mockPathname: { current: string } = { current: '/decks' };
 
+/** Whether the screen under test is in front; set false to cover it with another. */
+export const mockFocused: { current: boolean } = { current: true };
+
 /**
  * Stable across renders, deliberately.
  *
@@ -126,11 +129,12 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockSearchParams.current,
   usePathname: () => mockPathname.current,
   useNavigation: () => mockNavigation,
-  // The real one re-runs on screen focus; in a test the screen is always
-  // focused, so running the effect once is the honest equivalent.
+  // Runs on focus and cleans up on blur, like the real one. A test changes
+  // focus by setting `mockFocused` and re-rendering.
   useFocusEffect: (effect: () => void | (() => void)) => {
     const { useEffect } = require('react') as typeof import('react');
-    useEffect(effect, [effect]);
+    const focused = mockFocused.current;
+    useEffect(() => (focused ? effect() : undefined), [effect, focused]);
   },
   Link: ({ children }: { children?: ReactNode }) => children ?? null,
   Redirect: () => null,
@@ -143,6 +147,7 @@ jest.mock('expo-router', () => ({
  * failed in exactly that way before this.
  */
 beforeEach(async () => {
+  mockFocused.current = true;
   await AsyncStorage.clear();
 });
 

@@ -87,6 +87,15 @@ export interface StudyStats {
   decks: { deck: Deck; progress: DeckProgress }[];
 }
 
+/** What the home screen shows; see {@link Repository.homeOverview}. */
+export interface HomeOverview {
+  /** By deck id. `due` is what today's study queue holds, after daily limits. */
+  progress: Record<string, DeckProgress & Pick<StudyQueue, 'pendingLearning' | 'nextLearningAt'>>;
+  /** Every day with at least one review, oldest first. */
+  days: StudyDay[];
+  forecast: DayCount[];
+}
+
 const transactionQueues = new WeakMap<SQLiteDatabase, Promise<void>>();
 
 export class Repository {
@@ -275,7 +284,7 @@ export class Repository {
       ),
       this.db.getAllAsync<CardRow>(
         `SELECT * FROM cards
-         WHERE deckId = ? AND deleted = 0 AND phase = 'review'
+         WHERE deckId = ? AND deleted = 0 AND suspended = 0 AND phase = 'review'
          ORDER BY nextReview, rowid
          LIMIT ?`,
         deckId,
@@ -283,7 +292,7 @@ export class Repository {
       ),
       this.db.getAllAsync<CardRow>(
         `SELECT * FROM cards
-         WHERE deckId = ? AND deleted = 0 AND phase = 'new'
+         WHERE deckId = ? AND deleted = 0 AND suspended = 0 AND phase = 'new'
          ORDER BY rowid
          LIMIT ?`,
         deckId,
@@ -550,8 +559,9 @@ export class Repository {
     const start = collectionDayStart(now);
     const rows = await this.db.getAllAsync<ReviewCountRow>(
       `SELECT previousState, reviewedAt FROM review_log
-       WHERE cardId IN (SELECT id FROM cards WHERE deckId = ?)
-         AND undone = 0 AND reviewedAt >= ? AND reviewedAt <= ?`,
+       WHERE userId = (SELECT userId FROM decks WHERE id = ?1)
+         AND reviewedAt >= ?2 AND reviewedAt <= ?3 AND undone = 0
+         AND cardId IN (SELECT id FROM cards WHERE deckId = ?1)`,
       deckId,
       start.toISOString(),
       now.toISOString(),
@@ -560,14 +570,7 @@ export class Repository {
     // review-card allowance. New introductions and their subsequent learning
     // or relearning steps have their own queues. Older synced events have no
     // snapshot, so count those conservatively as reviews.
-    return rows.filter((row) => {
-      if (!row.previousState) return true;
-      const previous = parseCardSnapshot(row.previousState);
-      return previous
-        ? schedulingStateFor(previous).phase === 'review' ||
-            isInterdayLearningCard(previous, new Date(row.reviewedAt))
-        : true;
-    }).length;
+    return rows.filter(countsAsReview).length;
   }
 
   async buryCard(card: Card, now: Date = new Date()): Promise<Card> {
@@ -657,6 +660,66 @@ export class Repository {
       since.toISOString(),
     );
     return row?.count ?? 0;
+  }
+
+  /**
+   * Everything the home screen shows, for all decks at once.
+   *
+   * The counts are the same ones `deckProgress`, `studyQueue` and `studyStats`
+   * give, but those read whole cards, deck by deck. Home reloads often and
+   * shows no card's text, so this reads only the scheduling columns, once.
+   */
+  async homeOverview(userId: string, decks: readonly Deck[], now: Date = new Date()): Promise<HomeOverview> {
+    const start = collectionDayStart(now);
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    const [rows, answers, days] = await Promise.all([
+      this.db.getAllAsync<ScheduleRow>(
+        `SELECT id, deckId, phase, status, nextReview, dueDay, buriedUntil, suspended, introducedAt
+         FROM cards WHERE userId = ? AND deleted = 0 ORDER BY rowid`,
+        userId,
+      ),
+      this.db.getAllAsync<ReviewCountRow & { deckId: string }>(
+        `SELECT c.deckId, r.previousState, r.reviewedAt FROM review_log r
+         JOIN cards c ON c.id = r.cardId
+         WHERE r.userId = ? AND r.reviewedAt >= ? AND r.reviewedAt <= ? AND r.undone = 0`,
+        userId,
+        start.toISOString(),
+        now.toISOString(),
+      ),
+      this.reviewDays(userId, now),
+    ]);
+
+    const cards = rows.map(toScheduleOnlyCard);
+    const byDeck = new Map<string, Card[]>(decks.map((deck) => [deck.id, []]));
+    for (const card of cards) byDeck.get(card.deckId)?.push(card);
+    const reviewed = new Map<string, number>();
+    for (const answer of answers) {
+      if (countsAsReview(answer)) reviewed.set(answer.deckId, (reviewed.get(answer.deckId) ?? 0) + 1);
+    }
+
+    const [from, to] = [start.toISOString(), end.toISOString()];
+    const progress: HomeOverview['progress'] = {};
+    for (const deck of decks) {
+      const own = byDeck.get(deck.id) ?? [];
+      const queue = buildStudyQueue(own, {
+        now,
+        limit: 200,
+        newCardsPerDay: deck.newCardsPerDay,
+        maxReviewsPerDay: deck.maxReviewsPerDay,
+        newCardsIntroducedToday: own.filter(
+          ({ introducedAt }) => introducedAt && introducedAt >= from && introducedAt < to,
+        ).length,
+        reviewsAnsweredToday: reviewed.get(deck.id) ?? 0,
+      });
+      progress[deck.id] = {
+        ...deckProgress(own, now),
+        due: queue.cards.length,
+        pendingLearning: queue.pendingLearning,
+        nextLearningAt: queue.nextLearningAt,
+      };
+    }
+    return { progress, days, forecast: forecast(cards, { days: 14, now }) };
   }
 
   // --- statistics ----------------------------------------------------------
@@ -1457,6 +1520,12 @@ interface UndoRow {
   previousState: string;
 }
 
+/** The columns that decide when a card is due, and nothing it says. */
+type ScheduleRow = Pick<
+  CardRow,
+  'id' | 'deckId' | 'phase' | 'status' | 'nextReview' | 'dueDay' | 'buriedUntil' | 'suspended' | 'introducedAt'
+>;
+
 interface ReviewCountRow {
   previousState: string | null;
   reviewedAt: string;
@@ -1508,11 +1577,7 @@ function toCard(row: CardRow): Card {
     lastModified: row.lastModified,
     syncStatus: row.syncStatus as Card['syncStatus'],
     ...(row.introducedAt ? { introducedAt: row.introducedAt } : {}),
-    ...(row.dueDay
-      ? { dueDay: row.dueDay }
-      : row.phase === 'review'
-        ? { dueDay: collectionDayKey(new Date(row.nextReview)) }
-        : {}),
+    ...dueDayOf(row),
     ...(row.buriedUntil ? { buriedUntil: row.buriedUntil } : {}),
     starred: Boolean(row.starred),
     ...(row.suspended ? { suspended: true } : {}),
@@ -1524,6 +1589,38 @@ function toCard(row: CardRow): Card {
     ...(row.contentModified ? { contentModified: row.contentModified } : {}),
     ...(row.scheduleModified ? { scheduleModified: row.scheduleModified } : {}),
   };
+}
+
+/** A review card saved before `dueDay` existed gets it from its due time. */
+function dueDayOf(row: Pick<CardRow, 'dueDay' | 'phase' | 'nextReview'>): Pick<Card, 'dueDay'> {
+  if (row.dueDay) return { dueDay: row.dueDay };
+  return row.phase === 'review' ? { dueDay: collectionDayKey(new Date(row.nextReview)) } : {};
+}
+
+/**
+ * Enough of a card to count and queue it. Only for the core counting helpers:
+ * it has no front, back or scheduler state, so it must not leave this file.
+ */
+function toScheduleOnlyCard(row: ScheduleRow): Card {
+  return {
+    id: row.id,
+    deckId: row.deckId,
+    phase: row.phase as Card['phase'],
+    status: row.status as Card['status'],
+    nextReview: row.nextReview,
+    ...dueDayOf(row),
+    ...(row.buriedUntil ? { buriedUntil: row.buriedUntil } : {}),
+    ...(row.suspended ? { suspended: true } : {}),
+    ...(row.introducedAt ? { introducedAt: row.introducedAt } : {}),
+  } as Card;
+}
+
+/** Whether an answer used up some of the deck's daily review allowance. */
+function countsAsReview(row: ReviewCountRow): boolean {
+  const previous = row.previousState ? parseCardSnapshot(row.previousState) : null;
+  return !previous ||
+    schedulingStateFor(previous).phase === 'review' ||
+    isInterdayLearningCard(previous, new Date(row.reviewedAt));
 }
 
 function ratingName(value: string): RatingName | undefined {

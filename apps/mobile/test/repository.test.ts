@@ -56,6 +56,62 @@ describe('Repository', () => {
     expect(decks.map((deck) => deck.name)).toEqual(['Spanish', 'Spanish Verbs', 'Animals', 'Bosnian']);
   });
 
+  it('gives the home screen the same counts as the queue, progress and statistics', async () => {
+    const { repository } = context;
+    const now = new Date();
+    const day = 86_400_000;
+    const es = await repository.createDeck('u1', 'Spanish', 'es');
+    const bs = await repository.setNewCardsPerDay(await repository.createDeck('u1', 'Bosnian', 'bs'), 3);
+    await repository.createDeck('u1', 'Empty', 'es');
+    const other = await repository.createDeck('u2', 'Not mine', 'es');
+    await repository.addCard('u2', other, 'otro', 'other');
+    for (const deck of [es, bs]) {
+      for (let i = 0; i < 40; i++) {
+        const card = await repository.addCard('u1', deck, `w${i}`, `m${i}`);
+        // Studied at different ages: due, not due, learning, answered today.
+        if (i % 2) await repository.rateCard(card, i % 3 ? 'easy' : 'good', new Date(now.getTime() - (i % 20) * day));
+        if (i % 7 === 0) await repository.suspendCard(card);
+        if (i % 11 === 0) await repository.buryCard(card, now);
+        if (i % 13 === 0) await repository.deleteCard(card);
+      }
+      const due = (await repository.studyQueue(deck.id, now, 200, 0)).cards.filter((card) => card.phase === 'review');
+      expect(due.length).toBeGreaterThan(3);
+      await repository.rateCard(due[0]!, 'good', now);
+      await repository.rateCard(due[1]!, 'again', now);
+    }
+    await repository.undoLastReview('u1', now);
+    // As written before `dueDay` existed.
+    await context.database.runAsync("UPDATE cards SET dueDay = NULL WHERE front = 'w5'");
+
+    const decks = await repository.listDecks('u1');
+    const home = await repository.homeOverview('u1', decks, now);
+    const stats = await repository.studyStats('u1', now);
+    expect(home.days).toEqual(stats.days);
+    expect(home.forecast).toEqual(stats.forecast);
+    expect(Object.keys(home.progress)).toHaveLength(3);
+    for (const deck of decks) {
+      const queue = await repository.studyQueue(deck.id, now, 200, deck.newCardsPerDay, deck.maxReviewsPerDay);
+      expect(home.progress[deck.id]).toEqual({
+        ...(await repository.deckProgress(deck.id, now)),
+        due: queue.cards.length,
+        pendingLearning: queue.pendingLearning,
+        nextLearningAt: queue.nextLearningAt,
+      });
+    }
+  });
+
+  it('finds new cards behind more suspended ones than it reads at a time', async () => {
+    const { repository } = context;
+    const deck = await repository.createDeck('u1', 'Spanish', 'es');
+    const card = await repository.addCard('u1', deck, 'hablar', 'to speak');
+    await repository.suspendCard(card);
+    await repository.saveCards(
+      Array.from({ length: 1000 }, (_, i) => ({ ...card, id: `s${i}`, front: `s${i}`, suspended: true })),
+    );
+    const live = await repository.addCard('u1', deck, 'comer', 'to eat');
+    expect((await repository.dueCards(deck.id)).map((item) => item.id)).toEqual([live.id]);
+  });
+
   it('searches tags and persists bulk card changes', async () => {
     const { repository } = context;
     const deck = await repository.createDeck('u1', 'Spanish Verbs', 'es');
