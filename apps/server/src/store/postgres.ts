@@ -409,7 +409,11 @@ async function insertCards(tx: SqlClient, userId: string, version: number, cards
   }
 }
 
-/** Review events are immutable: a known id is skipped. Returns how many were new. */
+/**
+ * Review events are immutable, so a known id is skipped, with one exception:
+ * an event can be marked undone, once, and that has to reach other devices.
+ * Returns how many rows were written.
+ */
 async function insertReviewEvents(
   tx: SqlClient,
   userId: string,
@@ -417,12 +421,19 @@ async function insertReviewEvents(
   events: ReviewEvent[],
 ): Promise<number> {
   let written = 0;
-  for (const chunk of chunks(events, INSERT_CHUNK)) {
+  // One statement cannot update the same row twice, so repeats are merged first.
+  const unique = new Map<string, ReviewEvent>();
+  for (const event of events) {
+    if (!unique.has(event.eventId) || event.undone) unique.set(event.eventId, event);
+  }
+  for (const chunk of chunks([...unique.values()], INSERT_CHUNK)) {
     const { rows } = await tx.query(
       `INSERT INTO review_events (user_id, event_id, card_id, reviewed_at, version, data)
        SELECT $1, r->>'eventId', r->>'cardId', (r->>'reviewedAt')::timestamptz, $2, r
        FROM jsonb_array_elements($3::jsonb) AS r
-       ON CONFLICT (user_id, event_id) DO NOTHING
+       ON CONFLICT (user_id, event_id) DO UPDATE
+         SET data = review_events.data || '{"undone": true}'::jsonb, version = EXCLUDED.version
+         WHERE EXCLUDED.data ? 'undone' AND NOT review_events.data ? 'undone'
        RETURNING event_id`,
       [userId, version, JSON.stringify(chunk)],
     );

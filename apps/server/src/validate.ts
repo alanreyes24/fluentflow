@@ -1,4 +1,5 @@
 import {
+  CARD_LIMITS,
   MAX_DESIRED_RETENTION,
   MIN_DESIRED_RETENTION,
   RATING_NAMES,
@@ -36,8 +37,6 @@ export class ValidationError extends Error {
   }
 }
 
-const MAX_TEXT = 4000;
-const MAX_EXAMPLES = 10;
 const MAX_BATCH = 5000;
 
 /**
@@ -46,21 +45,54 @@ const MAX_BATCH = 5000;
  */
 export const MAX_SEED_BATCH = 100_000;
 
-export function parseDecks(input: unknown, userId: string, max = MAX_BATCH): Deck[] {
-  return parseArray(input, 'decks', (value, path) => parseDeck(value, userId, path), max);
+/** A record that was left out of an upload because it is not acceptable. */
+export interface InvalidRecord {
+  kind: 'deck' | 'card' | 'reviewEvent';
+  id: string;
+  message: string;
 }
 
-export function parseCards(input: unknown, userId: string, max = MAX_BATCH): Card[] {
-  return parseArray(input, 'cards', (value, path) => parseCard(value, userId, path), max);
+/*
+ * Each parser below refuses the whole request when a record is bad, unless it
+ * is given `invalid`: then the bad records are listed there and the rest kept.
+ */
+
+export function parseDecks(input: unknown, userId: string, max = MAX_BATCH, invalid?: InvalidRecord[]): Deck[] {
+  return parseArray(input, 'decks', (value, path) => parseDeck(value, userId, path), max, collect('deck', 'id', invalid));
 }
 
-export function parseReviewEvents(input: unknown, userId: string, max = MAX_BATCH): ReviewEvent[] {
+export function parseCards(input: unknown, userId: string, max = MAX_BATCH, invalid?: InvalidRecord[]): Card[] {
+  return parseArray(input, 'cards', (value, path) => parseCard(value, userId, path), max, collect('card', 'id', invalid));
+}
+
+export function parseReviewEvents(
+  input: unknown,
+  userId: string,
+  max = MAX_BATCH,
+  invalid?: InvalidRecord[],
+): ReviewEvent[] {
   return parseArray(
     input,
     'reviewEvents',
     (value, path) => parseReviewEvent(value, userId, path),
     max,
+    collect('reviewEvent', 'eventId', invalid),
   );
+}
+
+type OnInvalid = (value: unknown, path: string, message: string) => void;
+
+function collect(kind: InvalidRecord['kind'], idKey: string, invalid?: InvalidRecord[]): OnInvalid | undefined {
+  if (!invalid) return undefined;
+  return (value, path, message) => {
+    const recordId = (value as Record<string, unknown> | null | undefined)?.[idKey];
+    invalid.push({
+      kind,
+      id: typeof recordId === 'string' ? recordId : '',
+      // The position in the request means nothing to whoever reads this.
+      message: message.startsWith(`${path}.`) ? message.slice(path.length + 1) : message,
+    });
+  };
 }
 
 /**
@@ -100,6 +132,7 @@ function parseReviewEvent(value: unknown, userId: string, path: string): ReviewE
     easeFactor: number(raw.easeFactor, `${path}.easeFactor`, 1.3, 10),
     reviewedAt: isoDate(raw.reviewedAt, `${path}.reviewedAt`),
     syncStatus: 'synced',
+    ...(raw.undone === true ? { undone: true } : {}),
   };
 }
 
@@ -146,8 +179,29 @@ function parseDeck(value: unknown, userId: string, path: string): Deck {
   };
 }
 
+/**
+ * A deleted card's content no longer matters, so it is cut to size rather than
+ * refused: otherwise a card that is too long could never be deleted elsewhere.
+ */
+function cutToSize(raw: Record<string, unknown>): Record<string, unknown> {
+  const cut = { ...raw };
+  for (const field of ['front', 'back']) {
+    const value = raw[field];
+    if (typeof value === 'string') cut[field] = value.trim().slice(0, CARD_LIMITS.text);
+  }
+  const lists = { ...CARD_LIMITS, exampleTranslations: CARD_LIMITS.examples };
+  for (const field of ['examples', 'exampleTranslations', 'grammarNotes', 'relatedWords', 'tags'] as const) {
+    const value = raw[field];
+    if (Array.isArray(value)) {
+      cut[field] = value.map((item) => (typeof item === 'string' ? item.trim().slice(0, lists[field].length) : item));
+    }
+  }
+  return cut;
+}
+
 function parseCard(value: unknown, userId: string, path: string): Card {
-  const raw = asObject(value, path);
+  const given = asObject(value, path);
+  const raw = given.deleted === true ? cutToSize(given) : given;
   return normalizeCard({
     id: id(raw.id, `${path}.id`),
     deckId: id(raw.deckId, `${path}.deckId`),
@@ -155,11 +209,11 @@ function parseCard(value: unknown, userId: string, path: string): Card {
     front: text(raw.front, `${path}.front`, 1),
     back: text(raw.back, `${path}.back`, 1),
     language: language(raw.language, `${path}.language`),
-    examples: examples(raw.examples, `${path}.examples`),
-    exampleTranslations: examples(raw.exampleTranslations, `${path}.exampleTranslations`),
-    grammarNotes: stringList(raw.grammarNotes, `${path}.grammarNotes`, 20, 300),
-    relatedWords: stringList(raw.relatedWords, `${path}.relatedWords`, 20, 120),
-    tags: stringList(raw.tags, `${path}.tags`, 20, 80),
+    examples: stringList(raw.examples, `${path}.examples`, CARD_LIMITS.examples),
+    exampleTranslations: stringList(raw.exampleTranslations, `${path}.exampleTranslations`, CARD_LIMITS.examples),
+    grammarNotes: stringList(raw.grammarNotes, `${path}.grammarNotes`, CARD_LIMITS.grammarNotes),
+    relatedWords: stringList(raw.relatedWords, `${path}.relatedWords`, CARD_LIMITS.relatedWords),
+    tags: stringList(raw.tags, `${path}.tags`, CARD_LIMITS.tags),
     interval: number(raw.interval, `${path}.interval`, 0, 36500),
     easeFactor: number(raw.easeFactor, `${path}.easeFactor`, 1.3, 10),
     repetitions: integer(raw.repetitions ?? 0, `${path}.repetitions`, 0),
@@ -210,6 +264,7 @@ function parseArray<T>(
   field: string,
   parse: (v: unknown, path: string) => T,
   max: number,
+  onInvalid?: OnInvalid,
 ): T[] {
   if (input === undefined || input === null) return [];
   if (!Array.isArray(input)) throw new ValidationError([`${field} must be an array.`]);
@@ -220,10 +275,13 @@ function parseArray<T>(
   const errors: string[] = [];
   const parsed: T[] = [];
   input.forEach((value, index) => {
+    const path = `${field}[${index}]`;
     try {
-      parsed.push(parse(value, `${field}[${index}]`));
+      parsed.push(parse(value, path));
     } catch (error) {
-      errors.push(error instanceof Error ? error.message : String(error));
+      const message = error instanceof Error ? error.message : String(error);
+      if (onInvalid) onInvalid(value, path, message);
+      else errors.push(message);
     }
   });
 
@@ -248,7 +306,7 @@ function id(value: unknown, path: string): string {
   return parsed;
 }
 
-function text(value: unknown, path: string, min = 0, max = MAX_TEXT): string {
+function text(value: unknown, path: string, min = 0, max: number = CARD_LIMITS.text): string {
   if (typeof value !== 'string') throw new ValidationError([`${path} must be a string.`]);
   const trimmed = value.trim();
   if (trimmed.length < min) throw new ValidationError([`${path} must not be empty.`]);
@@ -293,14 +351,8 @@ function isoDate(value: unknown, path: string): string {
   return new Date(value).toISOString();
 }
 
-function examples(value: unknown, path: string): string[] {
+function stringList(value: unknown, path: string, limit: { items: number; length: number }): string[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) throw new ValidationError([`${path} must be an array of strings.`]);
-  return value.slice(0, MAX_EXAMPLES).map((item, index) => text(item, `${path}[${index}]`, 0, 500));
-}
-
-function stringList(value: unknown, path: string, maxItems: number, maxLength: number): string[] {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value)) throw new ValidationError([`${path} must be an array of strings.`]);
-  return value.slice(0, maxItems).map((item, index) => text(item, `${path}[${index}]`, 0, maxLength));
+  return value.slice(0, limit.items).map((item, index) => text(item, `${path}[${index}]`, 0, limit.length));
 }

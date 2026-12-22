@@ -796,3 +796,39 @@ test('on a private server, one account plays another account\'s deck recording',
     await shared.close();
   }
 });
+
+test('with partial, one bad card is reported and the rest are stored', async () => {
+  const user = 'partial';
+  const at = '2026-12-01T10:00:00.000Z';
+  const card = (id: string, overrides: Record<string, unknown> = {}) => ({
+    id, deckId: 'deck-1', front: id, back: 'b', language: 'es', interval: 0, easeFactor: 2.5,
+    nextReview: at, status: 'new', lastModified: at, ...overrides,
+  });
+  const long = { grammarNotes: ['x'.repeat(301)] };
+  const seeded = await (await json('/api/sync/seed', { partial: true, cards: [card('a'), card('bad', long)] }, { user })).json();
+  assert.equal(seeded.accepted.cards, 1);
+  assert.equal(seeded.invalid[0].id, 'bad');
+
+  const send = (body: object) => json('/api/sync/push', { epoch: seeded.epoch, ...body }, { user });
+  const pushed = await send({ partial: true, cards: [card('good'), card('bad', long)] });
+  assert.equal(pushed.status, 200);
+  assert.deepEqual((await pushed.json()).invalid, [
+    { kind: 'card', id: 'bad', message: 'grammarNotes[0] must be at most 300 characters.' },
+  ]);
+  // Without it, as an older device sends, nothing is stored and it is told so.
+  assert.equal((await send({ cards: [card('other'), card('bad', long)] })).status, 400);
+  // Deleting a card that is too long still works.
+  assert.deepEqual((await (await send({ partial: true, cards: [card('bad', { ...long, deleted: true })] })).json()).invalid, []);
+
+  const pulled = await (await call(`/api/sync/pull?epoch=${seeded.epoch}`, { user })).json();
+  assert.deepEqual(pulled.cards.map((c: { id: string }) => c.id).sort(), ['a', 'bad', 'good']);
+});
+
+test('the undone mark on a review survives validation', async () => {
+  const user = 'undoer';
+  const event = { eventId: 'e1', cardId: 'c1', rating: 'good', interval: 1, easeFactor: 2.5, reviewedAt: '2026-12-01T10:00:00.000Z' };
+  const { epoch } = await (await json('/api/sync/seed', { reviewEvents: [event] }, { user })).json();
+  await json('/api/sync/push', { epoch, reviewEvents: [{ ...event, undone: true }] }, { user });
+  const pulled = await (await call(`/api/sync/pull?epoch=${epoch}`, { user })).json();
+  assert.equal(pulled.reviewEvents[0].undone, true);
+});

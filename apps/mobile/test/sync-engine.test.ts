@@ -5,6 +5,7 @@ import {
   EpochMismatchError,
   SyncTimeoutError,
   createSyncRemote,
+  type InvalidRecord,
   type SyncRecords,
   type SyncRemote,
 } from '../src/sync/remote';
@@ -27,6 +28,9 @@ class FakeServer {
   settings: UserSettings = {};
   /** An older server, deployed before the settings endpoint existed. */
   settingsMissing = false;
+  /** A front this server will not store. */
+  refuses: string | null = null;
+  pushes = 0;
 
   reseed(records: SyncRecords): string {
     this.seeds++;
@@ -59,6 +63,10 @@ class FakeServer {
       },
       push: async (epoch, records) => {
         check(epoch);
+        this.pushes++;
+        const invalid: InvalidRecord[] = records.cards
+          .filter((card) => card.front === this.refuses)
+          .map((card) => ({ kind: 'card', id: card.id, message: 'front is not allowed.' }));
         const version = this.version + 1;
         const rejected = { decks: [] as Deck[], cards: [] as Card[] };
         const upsert = <T extends Deck | Card>(
@@ -79,12 +87,13 @@ class FakeServer {
           }
         };
         upsert(this.decks, records.decks, rejected.decks);
-        upsert(this.cards, records.cards, rejected.cards);
+        upsert(this.cards, records.cards.filter((card) => card.front !== this.refuses), rejected.cards);
         for (const e of records.reviewEvents) {
-          if (!this.events.has(e.eventId)) this.events.set(e.eventId, { record: synced(e), version });
+          const known = this.events.get(e.eventId);
+          if (!known || (e.undone && !known.record.undone)) this.events.set(e.eventId, { record: synced(e), version });
         }
         this.version = version;
-        return { rejected };
+        return { rejected, invalid };
       },
       pull: async (epoch, since) => {
         check(epoch);
@@ -315,6 +324,87 @@ describe('sync engine', () => {
       expect((await desktop.repository.getCard(comer.id))?.lastModified).toBe(local.lastModified);
     } finally {
       await desktop.close();
+    }
+  });
+
+  it('cards made before signing in join an account that already has a server copy', async () => {
+    const server = new FakeServer();
+    const desktop = await setup(server, true);
+    const browser = await setup(server, false);
+    try {
+      await studied(desktop.repository);
+      await desktop.engine.start();
+
+      const deck = await browser.repository.createDeck('local', 'Signed out', 'es');
+      const dormir = await browser.repository.addCard('local', deck, 'dormir', 'to sleep');
+      await browser.repository.rateCard(dormir, 'good');
+      await browser.repository.claimLocalData('local', USER);
+      await browser.engine.start();
+
+      expect((await browser.repository.listAllCards(USER)).map((c) => c.front).sort()).toEqual(['comer', 'dormir', 'hablar']);
+      expect(server.cards.get(dormir.id)?.record.repetitions).toBe(1);
+      expect(server.decks.size).toBe(2);
+      expect(server.events.size).toBe(2);
+      expect(browser.statuses.at(-1)).toMatchObject({ state: 'idle', pending: 0 });
+
+      // Once uploaded they are ordinary records: a re-seed replaces them.
+      server.reseed({ decks: [], cards: [], reviewEvents: [] });
+      await browser.repository.updateCard((await browser.repository.getCard(dormir.id))!, { back: 'to doze' });
+      await browser.engine.sync();
+      expect(await browser.repository.listAllCards(USER)).toEqual([]);
+    } finally {
+      await desktop.close();
+      await browser.close();
+    }
+  });
+
+  it('a card the server refuses holds up nothing else, and is sent again once edited', async () => {
+    const server = new FakeServer();
+    const desktop = await setup(server, true);
+    try {
+      const { deck, comer } = await studied(desktop.repository);
+      await desktop.engine.start();
+      server.refuses = 'malo';
+      const bad = await desktop.repository.addCard(USER, deck, 'malo', 'bad');
+      const good = await desktop.repository.addCard(USER, deck, 'bueno', 'good');
+      server.write({ ...comer, back: 'from the phone', lastModified: '2999-01-01T00:00:00.000Z' });
+      await desktop.engine.sync();
+
+      expect(server.cards.has(good.id)).toBe(true);
+      expect((await desktop.repository.getCard(comer.id))?.back).toBe('from the phone');
+      expect(desktop.statuses.at(-1)).toMatchObject({ state: 'error', pending: 1 });
+      expect(desktop.statuses.at(-1)?.error).toContain('malo');
+
+      const pushes = server.pushes;
+      await desktop.engine.sync();
+      expect(server.pushes).toBe(pushes);
+
+      await desktop.repository.updateCard(bad, { front: 'malvado' });
+      await desktop.engine.sync();
+      expect(server.cards.has(bad.id)).toBe(true);
+      expect(desktop.statuses.at(-1)).toMatchObject({ state: 'idle', pending: 0, error: null });
+    } finally {
+      await desktop.close();
+    }
+  });
+
+  it('an undone answer stops counting on the other device too', async () => {
+    const server = new FakeServer();
+    const desktop = await setup(server, true);
+    const phone = await setup(server, false);
+    try {
+      await studied(desktop.repository);
+      await desktop.engine.start();
+      await phone.engine.start();
+      expect((await phone.repository.ratingCounts(USER)).good).toBe(1);
+
+      await desktop.repository.undoLastReview(USER);
+      await desktop.engine.sync();
+      await phone.engine.sync();
+      expect((await phone.repository.ratingCounts(USER)).good).toBe(0);
+    } finally {
+      await desktop.close();
+      await phone.close();
     }
   });
 

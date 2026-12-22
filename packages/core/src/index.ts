@@ -1,6 +1,7 @@
 export * from './types.js';
 export * from './id.js';
 export * from './factory.js';
+export * from './limits.js';
 export * from './scheduler.js';
 export * from './fsrs.js';
 export * from './fsrs-optimizer.js';

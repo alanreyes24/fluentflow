@@ -38,6 +38,7 @@ import {
   parseDecks,
   parseReviewEvents,
   parseSettings,
+  type InvalidRecord,
 } from './validate.ts';
 import { EpochError, StoreUnavailableError, type Store } from './store/types.ts';
 import { desktopBundleManifest, type DesktopBundleManifest } from './desktop-bundle.ts';
@@ -365,6 +366,11 @@ export function createApp({ config, store, prepareSpeech = false }: AppDeps): ex
    *   POST /api/sync/push            → last-write-wins upsert
    *   GET  /api/sync/pull?since=     → changes after a version cursor
    *
+   * A seed or push sent with `partial: true` keeps the records it can and lists
+   * the rest in `invalid`, so one bad card does not hold up all the others.
+   * Without it a bad record refuses the request: an older device would take a
+   * plain success to mean everything was stored.
+   *
    * Push and pull carry the device's epoch and answer 409 with the current one
    * when it differs, which tells the device to discard its copy and download.
    */
@@ -380,10 +386,11 @@ export function createApp({ config, store, prepareSpeech = false }: AppDeps): ex
     try {
       const userId = req.userId!;
       const body = (req.body ?? {}) as Record<string, unknown>;
+      const invalid: InvalidRecord[] | undefined = body.partial === true ? [] : undefined;
       const records = {
-        decks: parseDecks(body.decks, userId, MAX_SEED_BATCH),
-        cards: parseCards(body.cards, userId, MAX_SEED_BATCH),
-        reviewEvents: parseReviewEvents(body.reviewEvents, userId, MAX_SEED_BATCH),
+        decks: parseDecks(body.decks, userId, MAX_SEED_BATCH, invalid),
+        cards: parseCards(body.cards, userId, MAX_SEED_BATCH, invalid),
+        reviewEvents: parseReviewEvents(body.reviewEvents, userId, MAX_SEED_BATCH, invalid),
       };
       // A seed replaces everything, so it only happens once unless the caller
       // names the epoch it means to replace. Two devices racing to seed cannot
@@ -400,6 +407,7 @@ export function createApp({ config, store, prepareSpeech = false }: AppDeps): ex
           cards: records.cards.length,
           reviewEvents: records.reviewEvents.length,
         },
+        ...(invalid ? { invalid } : {}),
       });
     } catch (error) {
       next(error);
@@ -410,12 +418,14 @@ export function createApp({ config, store, prepareSpeech = false }: AppDeps): ex
     try {
       const userId = req.userId!;
       const body = (req.body ?? {}) as Record<string, unknown>;
+      const invalid: InvalidRecord[] | undefined = body.partial === true ? [] : undefined;
       const records = {
-        decks: parseDecks(body.decks, userId),
-        cards: parseCards(body.cards, userId),
-        reviewEvents: parseReviewEvents(body.reviewEvents, userId),
+        decks: parseDecks(body.decks, userId, undefined, invalid),
+        cards: parseCards(body.cards, userId, undefined, invalid),
+        reviewEvents: parseReviewEvents(body.reviewEvents, userId, undefined, invalid),
       };
-      res.json(await store.push(userId, epochOf(body.epoch), records));
+      const result = await store.push(userId, epochOf(body.epoch), records);
+      res.json({ ...result, ...(invalid ? { invalid } : {}) });
     } catch (error) {
       next(error);
     }

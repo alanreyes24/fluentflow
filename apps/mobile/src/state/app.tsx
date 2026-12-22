@@ -287,7 +287,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // A remote change can add or remove decks, so the list follows sync activity.
   useEffect(() => {
-    if (sync.state === 'idle') void refreshDecks();
+    // 'error' too: one refused card leaves the rest of the sync done.
+    if (sync.state === 'idle' || sync.state === 'error') void refreshDecks();
   }, [sync.state, sync.lastSyncedAt, refreshDecks]);
 
   const signIn = useCallback(

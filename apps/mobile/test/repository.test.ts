@@ -334,8 +334,50 @@ describe('Repository', () => {
     const restored = await repository.undoLastReview('u1');
     expect(restored?.id).toBe(card.id);
     expect(await repository.getCard(card.id)).toMatchObject({ phase: 'new', interval: 0, syncStatus: 'pending' });
-    // The server already holds that event, so it stays — but cannot be undone twice.
+    // The server already holds that event, so it stays, queued to say it was
+    // undone. It cannot be undone twice.
+    expect(await repository.pendingReviewEvents('u1')).toMatchObject([{ rating: 'easy', undone: true }]);
     expect(await repository.undoLastReview('u1')).toBeNull();
+  });
+
+  it('stops counting an undone answer everywhere, FSRS replay included', async () => {
+    const { repository } = context;
+    const deck = await repository.createDeck('u1', 'Spanish', 'es');
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
+    let card = await repository.addCard('u1', deck, 'hablar', 'to speak');
+    card = await repository.rateCard(card, 'good', daysAgo(20));
+    card = await repository.rateCard(card, 'good', daysAgo(10));
+    await repository.recomputeFsrsMemory('u1', FSRS_DEFAULT_PARAMETERS);
+    card = (await repository.getCard(card.id))!;
+
+    await repository.rateCard(card, 'again');
+    await repository.markSynced([], [], await repository.pendingReviewEvents('u1'));
+    await repository.undoLastReview('u1');
+
+    expect(await repository.reviewsAnsweredTodayForDeck(deck.id)).toBe(0);
+    expect(await repository.reviewsSince('u1', daysAgo(1))).toBe(0);
+    expect(await repository.ratingCounts('u1')).toEqual({ again: 0, hard: 0, good: 2, easy: 0 });
+    expect((await repository.reviewDays('u1')).reduce((sum, day) => sum + day.reviews, 0)).toBe(2);
+    expect(await repository.mostMissedCards('u1')).toEqual([]);
+    expect((await repository.fsrsHistories('u1'))[0]).toHaveLength(2);
+    expect(await repository.recomputeFsrsMemory('u1', FSRS_DEFAULT_PARAMETERS)).toBe(0);
+    expect((await repository.getCard(card.id))?.stability).toBe(card.stability);
+  });
+
+  it('keeps an undo queued when the answer itself was still on its way to the server', async () => {
+    const { repository } = context;
+    const deck = await repository.createDeck('u1', 'Spanish', 'es');
+    const card = await repository.addCard('u1', deck, 'hablar', 'to speak');
+    await repository.rateCard(card, 'easy');
+    const sending = await repository.pendingReviewEvents('u1');
+    await repository.undoLastReview('u1');
+
+    // The push finishes, and the pull after it echoes the answer back.
+    await repository.markSynced([], [], sending);
+    await repository.applyServerChanges('u1', { decks: [], cards: [], reviewEvents: sending });
+
+    expect(await repository.pendingReviewEvents('u1')).toMatchObject([{ undone: true }]);
+    expect(await repository.ratingCounts('u1')).toEqual({ again: 0, hard: 0, good: 0, easy: 0 });
   });
 
   it('leaves ease alone under FSRS but still counts lapses towards a leech', async () => {

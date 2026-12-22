@@ -102,6 +102,22 @@ for (const [name, create] of implementations) {
       assert.deepEqual([...(await store.getSpeechClip('clip-1'))!], [...wav]);
     });
 
+    test('an event can be marked undone, once, and that reaches a device already past it', async () => {
+      const { epoch, cursor } = await store.seed('undo', { ...empty, reviewEvents: [review({ userId: 'undo' })] });
+      const undone = review({ userId: 'undo', undone: true });
+      // Sent twice in one push, as a retry can.
+      await store.push('undo', epoch, { ...empty, reviewEvents: [undone, undone] });
+      const after = await store.pull('undo', epoch, cursor);
+      assert.equal(after.reviewEvents.length, 1);
+      assert.equal(after.reviewEvents[0]!.undone, true);
+
+      // Neither a repeat nor an older copy changes anything after that.
+      await store.push('undo', epoch, { ...empty, reviewEvents: [undone] });
+      await store.push('undo', epoch, { ...empty, reviewEvents: [review({ userId: 'undo' })] });
+      assert.deepEqual(await store.pull('undo', epoch, after.cursor), { ...empty, cursor: after.cursor });
+      assert.equal((await store.pull('undo', epoch)).reviewEvents[0]!.undone, true);
+    });
+
     test('server values are kept by name and replaced on write', async () => {
       assert.equal(await store.getServerValue('omnivoice.address'), null);
       await store.setServerValue('omnivoice.address', 'https://one.example');

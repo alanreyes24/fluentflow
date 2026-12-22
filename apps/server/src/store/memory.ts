@@ -102,7 +102,9 @@ export class MemoryStore implements Store {
     const rejectedDecks = upsert(data.decks, records.decks, version, () => (wrote = true));
     const rejectedCards = upsert(data.cards, records.cards, version, () => (wrote = true));
     for (const event of records.reviewEvents) {
-      if (data.reviewEvents.has(event.eventId)) continue;
+      // Known events never change, except that one can be marked undone.
+      const known = data.reviewEvents.get(event.eventId);
+      if (known && (known.record.undone || !event.undone)) continue;
       data.reviewEvents.set(event.eventId, { record: toStored(event), version });
       wrote = true;
     }

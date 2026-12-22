@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { StyleSheet } from 'react-native';
+import { cardContentProblem, type CardContentProblem } from '@fluentflow/core';
 import { useI18n } from '../i18n';
 import { Button, Field, Label, Row, Surface } from './components';
 import { useTheme } from './theme';
@@ -45,19 +46,32 @@ export function CardForm({
   const [relatedWords, setRelatedWords] = useState(initialRelatedWords.join(', '));
   const [tags, setTags] = useState(initialTags.join(', '));
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<CardContentProblem | null>(null);
 
   const editing = Boolean(initialFront || initialBack);
 
   const submit = async () => {
     if (!front.trim() || !back.trim() || busy) return;
+    const content = {
+      front: front.trim(),
+      back: back.trim(),
+      grammarNotes: splitList(grammarNotes),
+      relatedWords: splitList(relatedWords),
+      tags: normalizeTags(splitList(tags)),
+    };
+    // The sync server refuses a card over these limits, so say so here rather
+    // than save one that never reaches the other devices.
+    const tooLong = cardContentProblem(content);
+    setProblem(tooLong);
+    if (tooLong) return;
     setBusy(true);
     try {
       const saved = await onCreate(
-        front.trim(),
-        back.trim(),
-        splitList(grammarNotes),
-        splitList(relatedWords),
-        normalizeTags(splitList(tags)),
+        content.front,
+        content.back,
+        content.grammarNotes,
+        content.relatedWords,
+        content.tags,
       );
       if (saved && !editing) {
         // Stay open and clear: adding ten cards in a row is the common case.
@@ -72,12 +86,19 @@ export function CardForm({
     }
   };
 
+  const problemIn = (field: CardContentProblem['field']) => {
+    if (problem?.field !== field) return undefined;
+    const key = { text: 'fieldTooLong', entry: 'entryTooLong', count: 'tooManyEntries' } as const;
+    return t(key[problem.kind], { max: problem.max });
+  };
+
   return (
     <Surface style={styles.form}>
       {error ? <Label variant="caption" tone="danger">{error}</Label> : null}
-      <Field label={t('front')} value={front} onChangeText={setFront} autoFocus />
+      <Field label={t('front')} error={problemIn('front')} value={front} onChangeText={setFront} autoFocus />
       <Field
         label={t('back')}
+        error={problemIn('back')}
         value={back}
         onChangeText={setBack}
         returnKeyType="done"
@@ -86,6 +107,7 @@ export function CardForm({
       <Field
         label={t('grammarNotes')}
         hint={t('grammarNotesHint')}
+        error={problemIn('grammarNotes')}
         value={grammarNotes}
         onChangeText={setGrammarNotes}
         multiline
@@ -93,12 +115,14 @@ export function CardForm({
       <Field
         label={t('relatedWords')}
         hint={t('relatedWordsHint')}
+        error={problemIn('relatedWords')}
         value={relatedWords}
         onChangeText={setRelatedWords}
       />
       <Field
         label={t('tags')}
         hint={t('tagsHint')}
+        error={problemIn('tags')}
         value={tags}
         onChangeText={setTags}
       />

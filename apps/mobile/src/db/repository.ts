@@ -431,7 +431,7 @@ export class Repository {
       this.db.getAllAsync<DeckRow>('SELECT * FROM decks WHERE userId = ?', userId),
       this.db.getAllAsync<{ cardId: string; rating: string; reviewedAt: string }>(
         `SELECT cardId, rating, reviewedAt FROM review_log
-         WHERE cardId IN (SELECT id FROM cards WHERE ${missing})`,
+         WHERE undone = 0 AND cardId IN (SELECT id FROM cards WHERE ${missing})`,
         userId,
       ),
     ]);
@@ -467,7 +467,7 @@ export class Repository {
     );
     const events = await this.db.getAllAsync<{ cardId: string; rating: string; reviewedAt: string }>(
       `SELECT r.cardId, r.rating, r.reviewedAt FROM review_log r
-       JOIN cards c ON c.id = r.cardId WHERE c.userId = ? AND c.deleted = 0`,
+       JOIN cards c ON c.id = r.cardId WHERE c.userId = ? AND c.deleted = 0 AND r.undone = 0`,
       userId,
     );
     const history = new Map<string, ReviewHistoryEntry[]>();
@@ -506,7 +506,7 @@ export class Repository {
     const rows = await this.db.getAllAsync<{ cardId: string; repetitions: number; rating: string; reviewedAt: string }>(
       `SELECT r.cardId, c.repetitions, r.rating, r.reviewedAt FROM review_log r
        JOIN cards c ON c.id = r.cardId
-       WHERE c.userId = ? AND c.deleted = 0
+       WHERE c.userId = ? AND c.deleted = 0 AND r.undone = 0
        ORDER BY r.cardId, r.reviewedAt`,
       userId,
     );
@@ -542,7 +542,7 @@ export class Repository {
     const rows = await this.db.getAllAsync<ReviewCountRow>(
       `SELECT previousState, reviewedAt FROM review_log
        WHERE cardId IN (SELECT id FROM cards WHERE deckId = ?)
-         AND reviewedAt >= ? AND reviewedAt <= ?`,
+         AND undone = 0 AND reviewedAt >= ? AND reviewedAt <= ?`,
       deckId,
       start.toISOString(),
       now.toISOString(),
@@ -599,13 +599,13 @@ export class Repository {
    * Sync pushes every few seconds, so refusing once a review had synced made
    * undo work only when pressed quickly. The card itself is restored either
    * way: the restored copy is newer than the rated one, so it wins on the
-   * server too. A review event the server already holds is immutable, so a
-   * synced log row is kept (matching the server) and only stops being
-   * undoable; a pending one is deleted before it is ever sent.
+   * server too. The log row is marked undone rather than deleted, and queued
+   * again, so the server and every other device stop counting the answer. That
+   * holds for a row not marked as sent yet too: a push may be carrying it now.
    */
   async undoLastReview(userId: string, now: Date = new Date()): Promise<Card | null> {
     const row = await this.db.getFirstAsync<UndoRow>(
-      `SELECT id, cardId, syncStatus, previousState FROM review_log
+      `SELECT id, cardId, previousState FROM review_log
        WHERE userId = ? AND previousState IS NOT NULL
        ORDER BY id DESC LIMIT 1`,
       userId,
@@ -617,11 +617,10 @@ export class Repository {
     const restored = touch({ ...previous, starred: current?.starred ?? false, suspended: previous.suspended ?? false }, now);
     await this.transaction(async () => {
       await this.writeCards([restored]);
-      if (row.syncStatus === 'pending') {
-        await this.db.runAsync('DELETE FROM review_log WHERE id = ?', row.id);
-      } else {
-        await this.db.runAsync('UPDATE review_log SET previousState = NULL WHERE id = ?', row.id);
-      }
+      await this.db.runAsync(
+        "UPDATE review_log SET undone = 1, previousState = NULL, syncStatus = 'pending' WHERE id = ?",
+        row.id,
+      );
     });
     return restored;
   }
@@ -652,7 +651,7 @@ export class Repository {
 
   async reviewsSince(userId: string, since: Date): Promise<number> {
     const row = await this.db.getFirstAsync<{ count: number }>(
-      'SELECT COUNT(*) AS count FROM review_log WHERE userId = ? AND reviewedAt >= ?',
+      'SELECT COUNT(*) AS count FROM review_log WHERE userId = ? AND undone = 0 AND reviewedAt >= ?',
       userId,
       since.toISOString(),
     );
@@ -674,7 +673,7 @@ export class Repository {
               COUNT(*) AS reviews,
               SUM(CASE WHEN rating = 'again' THEN 1 ELSE 0 END) AS lapses
        FROM review_log
-       WHERE userId = ?1
+       WHERE userId = ?1 AND undone = 0
        GROUP BY day
        ORDER BY day`,
       userId,
@@ -688,12 +687,12 @@ export class Repository {
     const rows = since
       ? await this.db.getAllAsync<{ rating: string; count: number }>(
           `SELECT rating, COUNT(*) AS count FROM review_log
-           WHERE userId = ? AND reviewedAt >= ? GROUP BY rating`,
+           WHERE userId = ? AND undone = 0 AND reviewedAt >= ? GROUP BY rating`,
           userId,
           since.toISOString(),
         )
       : await this.db.getAllAsync<{ rating: string; count: number }>(
-          'SELECT rating, COUNT(*) AS count FROM review_log WHERE userId = ? GROUP BY rating',
+          'SELECT rating, COUNT(*) AS count FROM review_log WHERE userId = ? AND undone = 0 GROUP BY rating',
           userId,
         );
 
@@ -709,7 +708,7 @@ export class Repository {
   async cardsLearnedSince(userId: string, since: Date): Promise<number> {
     const rows = await this.db.getAllAsync<{ cardId: string; interval: number; previousState: string | null }>(
       `SELECT cardId, interval, previousState FROM review_log
-       WHERE userId = ? AND reviewedAt >= ? AND interval >= 1`,
+       WHERE userId = ? AND undone = 0 AND reviewedAt >= ? AND interval >= 1`,
       userId,
       since.toISOString(),
     );
@@ -728,7 +727,7 @@ export class Repository {
       `SELECT r.cardId, c.front, COUNT(*) AS misses
        FROM review_log r
        JOIN cards c ON c.id = r.cardId
-       WHERE r.userId = ? AND r.rating = 'again' AND c.deleted = 0
+       WHERE r.userId = ? AND r.rating = 'again' AND r.undone = 0 AND c.deleted = 0
        GROUP BY r.cardId, c.front
        ORDER BY misses DESC, c.front COLLATE NOCASE
        LIMIT ?`,
@@ -741,7 +740,7 @@ export class Repository {
   /** Review events waiting to be copied to the shared account. */
   async pendingReviewEvents(userId: string): Promise<ReviewEvent[]> {
     const rows = await this.db.getAllAsync<ReviewEventRow>(
-      "SELECT eventId, cardId, userId, rating, interval, easeFactor, reviewedAt, syncStatus FROM review_log WHERE userId = ? AND syncStatus = 'pending'",
+      "SELECT eventId, cardId, userId, rating, interval, easeFactor, reviewedAt, syncStatus, undone FROM review_log WHERE userId = ? AND syncStatus = 'pending'",
       userId,
     );
     return rows.map(toReviewEvent);
@@ -750,7 +749,7 @@ export class Repository {
   /** All local review events, used for idempotent union with remote history. */
   async listReviewEvents(userId: string): Promise<ReviewEvent[]> {
     const rows = await this.db.getAllAsync<ReviewEventRow>(
-      'SELECT eventId, cardId, userId, rating, interval, easeFactor, reviewedAt, syncStatus FROM review_log WHERE userId = ?',
+      'SELECT eventId, cardId, userId, rating, interval, easeFactor, reviewedAt, syncStatus, undone FROM review_log WHERE userId = ?',
       userId,
     );
     return rows.map(toReviewEvent);
@@ -904,29 +903,30 @@ export class Repository {
 
   /**
    * Mark records as uploaded — but only if they have not changed since the
-   * upload started. Comparing `lastModified` is what stops a review made during
+   * upload started. Comparing `lastModified` (and `undone`) is what stops a review made during
    * the round trip from being marked synced and then never sent.
    */
   async markSynced(decks: Deck[], cards: Card[], reviewEvents: ReviewEvent[] = []): Promise<void> {
     await this.transaction(async () => {
       for (const deck of decks) {
         await this.db.runAsync(
-          "UPDATE decks SET syncStatus = 'synced' WHERE id = ? AND lastModified = ?",
+          "UPDATE decks SET syncStatus = 'synced', claimed = 0 WHERE id = ? AND lastModified = ?",
           deck.id,
           deck.lastModified,
         );
       }
       for (const card of cards) {
         await this.db.runAsync(
-          "UPDATE cards SET syncStatus = 'synced' WHERE id = ? AND lastModified = ?",
+          "UPDATE cards SET syncStatus = 'synced', claimed = 0 WHERE id = ? AND lastModified = ?",
           card.id,
           card.lastModified,
         );
       }
       for (const event of reviewEvents) {
         await this.db.runAsync(
-          "UPDATE review_log SET syncStatus = 'synced' WHERE eventId = ? AND syncStatus = 'pending'",
+          "UPDATE review_log SET syncStatus = 'synced', claimed = 0 WHERE eventId = ? AND syncStatus = 'pending' AND undone = ?",
           event.eventId,
+          event.undone ? 1 : 0,
         );
       }
     });
@@ -966,23 +966,38 @@ export class Repository {
    *
    * Used the first time a device meets the server's collection (or after the
    * collection was re-seeded): anything only this device had, including
-   * unsent changes, is dropped, because the server's copy is the truth.
+   * unsent changes, is dropped, because the server's copy is the truth. The
+   * exception is what was made before signing in and has not been uploaded
+   * (see {@link claimLocalData}): the server has never been offered it, so it
+   * is kept, still queued.
+   *
+   * @returns whether anything was kept and now needs a push
    */
   async replaceWithServerCopy(
     userId: string,
     records: { decks: Deck[]; cards: Card[]; reviewEvents: ReviewEvent[] },
-  ): Promise<void> {
+  ): Promise<boolean> {
+    let kept = false;
     await this.transaction(async () => {
-      await this.db.runAsync('DELETE FROM review_log WHERE userId = ?', userId);
-      await this.db.runAsync('DELETE FROM cards WHERE userId = ?', userId);
-      await this.db.runAsync('DELETE FROM decks WHERE userId = ?', userId);
+      await this.db.runAsync(`DELETE FROM review_log WHERE userId = ? AND NOT (claimed = 1 AND syncStatus = 'pending')`, userId);
+      await this.db.runAsync(`DELETE FROM cards WHERE userId = ? AND NOT (claimed = 1 AND syncStatus = 'pending')`, userId);
+      await this.db.runAsync(`DELETE FROM decks WHERE userId = ? AND NOT (claimed = 1 AND syncStatus = 'pending')`, userId);
       const live = records.cards.filter((card) => !card.deleted);
       await this.writeDecks(
         recomputeCardCounts(records.decks, live).map((deck) => ({ ...deck, syncStatus: 'synced' as const })),
       );
       await this.writeCards(records.cards.map((card) => ({ ...card, syncStatus: 'synced' as const })));
       await this.writeReviewEvents(records.reviewEvents);
+      const row = await this.db.getFirstAsync<{ count: number }>(
+        `SELECT
+           (SELECT COUNT(*) FROM decks WHERE userId = ?1 AND claimed = 1 AND syncStatus = 'pending') +
+           (SELECT COUNT(*) FROM cards WHERE userId = ?1 AND claimed = 1 AND syncStatus = 'pending') +
+           (SELECT COUNT(*) FROM review_log WHERE userId = ?1 AND claimed = 1 AND syncStatus = 'pending') AS count`,
+        userId,
+      );
+      kept = (row?.count ?? 0) > 0;
     });
+    return kept;
   }
 
   /** Everything this device holds for the account, tombstones included. */
@@ -1001,9 +1016,9 @@ export class Repository {
   /** Mark the whole account as matching the server, after a seed. */
   async markAllSynced(userId: string): Promise<void> {
     await this.transaction(async () => {
-      await this.db.runAsync("UPDATE decks SET syncStatus = 'synced' WHERE userId = ?", userId);
-      await this.db.runAsync("UPDATE cards SET syncStatus = 'synced' WHERE userId = ?", userId);
-      await this.db.runAsync("UPDATE review_log SET syncStatus = 'synced' WHERE userId = ?", userId);
+      await this.db.runAsync("UPDATE decks SET syncStatus = 'synced', claimed = 0 WHERE userId = ?", userId);
+      await this.db.runAsync("UPDATE cards SET syncStatus = 'synced', claimed = 0 WHERE userId = ?", userId);
+      await this.db.runAsync("UPDATE review_log SET syncStatus = 'synced', claimed = 0 WHERE userId = ?", userId);
     });
   }
 
@@ -1111,26 +1126,27 @@ export class Repository {
 
   /**
    * Re-home anonymous local data onto a real account after sign-in, so nothing
-   * studied before signing in is stranded.
+   * studied before signing in is stranded. Each row is marked `claimed` until
+   * it has been uploaded, so meeting the account's server copy keeps it.
    */
   async claimLocalData(fromUserId: string, toUserId: string): Promise<number> {
     const now = new Date().toISOString();
     let moved = 0;
     await this.transaction(async () => {
       const decks = await this.db.runAsync(
-        "UPDATE decks SET userId = ?, lastModified = ?, syncStatus = 'pending' WHERE userId = ?",
+        "UPDATE decks SET userId = ?, lastModified = ?, syncStatus = 'pending', claimed = 1 WHERE userId = ?",
         toUserId,
         now,
         fromUserId,
       );
       const cards = await this.db.runAsync(
-        "UPDATE cards SET userId = ?, lastModified = ?, syncStatus = 'pending' WHERE userId = ?",
+        "UPDATE cards SET userId = ?, lastModified = ?, syncStatus = 'pending', claimed = 1 WHERE userId = ?",
         toUserId,
         now,
         fromUserId,
       );
       const reviews = await this.db.runAsync(
-        "UPDATE review_log SET userId = ?, syncStatus = 'pending' WHERE userId = ?",
+        "UPDATE review_log SET userId = ?, syncStatus = 'pending', claimed = 1 WHERE userId = ?",
         toUserId,
         fromUserId,
       );
@@ -1158,13 +1174,20 @@ export class Repository {
     return new Set(rows.map((row) => row.id));
   }
 
-  /** Review events are immutable; a known id is only marked as synced. */
+  /**
+   * Review events are immutable; a known id is only marked as synced, or as
+   * undone if another device undid it. An undo made here that the server has
+   * not heard about yet stays queued.
+   */
   private async writeReviewEvents(events: ReviewEvent[]): Promise<void> {
     for (const event of events) {
       await this.db.runAsync(
-        `INSERT INTO review_log (eventId, cardId, userId, rating, interval, easeFactor, reviewedAt, syncStatus)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'synced')
-         ON CONFLICT (eventId) DO UPDATE SET syncStatus = 'synced'`,
+        `INSERT INTO review_log (eventId, cardId, userId, rating, interval, easeFactor, reviewedAt, syncStatus, undone)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'synced', ?)
+         ON CONFLICT (eventId) DO UPDATE SET
+           syncStatus = CASE WHEN undone > excluded.undone THEN syncStatus ELSE 'synced' END,
+           previousState = CASE WHEN excluded.undone = 1 THEN NULL ELSE previousState END,
+           undone = MAX(undone, excluded.undone)`,
         event.eventId,
         event.cardId,
         event.userId,
@@ -1172,6 +1195,7 @@ export class Repository {
         event.interval,
         event.easeFactor,
         event.reviewedAt,
+        event.undone ? 1 : 0,
       );
     }
   }
@@ -1370,12 +1394,12 @@ interface ReviewEventRow {
   easeFactor: number;
   reviewedAt: string;
   syncStatus: string;
+  undone: number;
 }
 
 interface UndoRow {
   id: number;
   cardId: string;
-  syncStatus: string;
   previousState: string;
 }
 
@@ -1473,6 +1497,7 @@ function toReviewEvent(row: ReviewEventRow): ReviewEvent {
     easeFactor: row.easeFactor,
     reviewedAt: row.reviewedAt,
     syncStatus: row.syncStatus as ReviewEvent['syncStatus'],
+    ...(row.undone ? { undone: true as const } : {}),
   };
 }
 

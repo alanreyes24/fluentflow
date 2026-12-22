@@ -1,6 +1,6 @@
 import type { UserSettings } from '@fluentflow/core';
 import type { Repository } from '../db/repository';
-import { EndpointMissingError, EpochMismatchError, type SyncRemote } from './remote';
+import { EndpointMissingError, EpochMismatchError, type InvalidRecord, type SyncRecords, type SyncRemote } from './remote';
 
 /**
  * The sync engine.
@@ -11,13 +11,16 @@ import { EndpointMissingError, EpochMismatchError, type SyncRemote } from './rem
  *
  *  1. **Adopt the server's collection.** The first time a device meets the
  *     server (or after the collection was re-seeded), it throws its own copy
- *     away and downloads the server's. When the server has nothing yet, the
+ *     away and downloads the server's, keeping only what was made before
+ *     signing in and never uploaded. When the server has nothing yet, the
  *     device uploads its copy instead: the desktop app always, any other
  *     device only once it has at least one card.
  *  2. **Push, then pull.** Local changes are queued (`syncStatus = 'pending'`)
  *     and pushed; the server keeps the newer of its copy and ours and hands
  *     back its copy when ours lost. Then everything that changed on the server
- *     since the last pull is applied over the local copy.
+ *     since the last pull is applied over the local copy. A record the server
+ *     will not store is left out of later pushes until it changes, so it
+ *     holds up nothing but itself.
  *  3. **Settings ride along.** The account's settings (daily goal, theme,
  *     interface language) are exchanged on every cycle too, through their own
  *     endpoint: send them if changed here, otherwise fetch the server's.
@@ -76,6 +79,9 @@ export class SyncEngine {
   private settingsUnsupported = false;
   private readonly pushIntervalMs: number;
   private readonly pullIntervalMs: number;
+
+  /** Records the server refused, by kind and id, as they were when it did. */
+  private refused = new Map<string, { version: string; message: string }>();
 
   private remote: SyncRemote | null = null;
   private status: SyncStatus = { state: 'idle', pending: 0, lastSyncedAt: null, error: null };
@@ -183,7 +189,8 @@ export class SyncEngine {
       if (waiting) return this.emit({ state: 'waiting', error: null });
       const now = new Date().toISOString();
       await this.repository.setSyncMeta(this.userId, { lastPulledAt: now, lastPushedAt: now });
-      return this.emit({ state: 'idle', lastSyncedAt: now, error: null });
+      const problem = this.refusalMessage();
+      return this.emit({ state: problem ? 'error' : 'idle', lastSyncedAt: now, error: problem });
     } catch (error) {
       await this.refreshPendingCount();
       const message = error instanceof Error ? error.message : String(error);
@@ -207,7 +214,8 @@ export class SyncEngine {
       if (due) await this.sync({ probe: true });
       return;
     }
-    if (this.status.pending > 0 || due) await this.sync();
+    // A refused record stays pending, and must not cause a push every tick.
+    if (this.status.pending > this.refused.size || due) await this.sync();
   }
 
   private async cycle(remote: SyncRemote): Promise<{ cardsApplied: boolean; waiting: boolean }> {
@@ -228,15 +236,21 @@ export class SyncEngine {
     epoch: string,
     cursor: string | undefined,
   ): Promise<{ cardsApplied: boolean; waiting: boolean }> {
-    const [decks, cards, reviewEvents] = await Promise.all([
+    const [pendingDecks, pendingCards, pendingEvents] = await Promise.all([
       this.repository.pendingDecks(this.userId),
       this.repository.pendingCards(this.userId),
       this.repository.pendingReviewEvents(this.userId),
     ]);
+    const { decks, cards, reviewEvents } = this.withoutRefused({
+      decks: pendingDecks,
+      cards: pendingCards,
+      reviewEvents: pendingEvents,
+    });
     let cardsApplied = 0;
     if (decks.length + cards.length + reviewEvents.length > 0) {
-      const { rejected } = await remote.push(epoch, { decks, cards, reviewEvents });
-      await this.repository.markSynced(decks, cards, reviewEvents);
+      const { rejected, invalid } = await remote.push(epoch, { decks, cards, reviewEvents });
+      const stored = this.noteRefused({ decks, cards, reviewEvents }, invalid);
+      await this.repository.markSynced(stored.decks, stored.cards, stored.reviewEvents);
       // The server kept a newer copy than ours: take it.
       if (rejected.decks.length + rejected.cards.length > 0) {
         const applied = await this.repository.applyServerChanges(this.userId, {
@@ -256,6 +270,45 @@ export class SyncEngine {
     return { cardsApplied: cardsApplied > 0, waiting: false };
   }
 
+  /** What is worth sending: everything but records refused as they are now. */
+  private withoutRefused(pending: SyncRecords): SyncRecords {
+    const current = new Map(versions(pending));
+    // Forget refusals of records that have changed since, or are gone.
+    for (const [key, refusal] of this.refused) {
+      if (current.get(key) !== refusal.version) this.refused.delete(key);
+    }
+    return withoutKeys(pending, this.refused);
+  }
+
+  /** Remember what the server refused, and return what it did store. */
+  private noteRefused(sent: SyncRecords, invalid: InvalidRecord[] = []): SyncRecords {
+    if (invalid.length === 0) return sent;
+    const sentVersions = new Map(versions(sent));
+    const names = new Map<string, string>([
+      ...sent.decks.map((deck) => [`deck:${deck.id}`, deck.name] as const),
+      ...sent.cards.map((card) => [`card:${card.id}`, card.front] as const),
+    ]);
+    const refusedNow = new Set<string>();
+    for (const record of invalid) {
+      const key = `${record.kind}:${record.id}`;
+      refusedNow.add(key);
+      const name = names.get(key);
+      const short = name && name.length > 40 ? `${name.slice(0, 40)}…` : name;
+      this.refused.set(key, {
+        version: sentVersions.get(key) ?? '',
+        message: short ? `“${short}” could not be uploaded: ${record.message}` : `A record could not be uploaded: ${record.message}`,
+      });
+    }
+    return withoutKeys(sent, refusedNow);
+  }
+
+  private refusalMessage(): string | null {
+    const [first] = this.refused.values();
+    if (!first) return null;
+    const others = this.refused.size - 1;
+    return others > 0 ? `${first.message} (and ${others} more)` : first.message;
+  }
+
   /** Bring this device onto the server's collection, or create it. */
   private async adopt(
     remote: SyncRemote,
@@ -269,7 +322,8 @@ export class SyncEngine {
       // of the device holding the real collection.
       if (!this.canSeed && records.cards.length === 0) return { cardsApplied: false, waiting: true };
       const seeded = await remote.seed(records);
-      await this.repository.markSynced(records.decks, records.cards, records.reviewEvents);
+      const stored = this.noteRefused(records, seeded.invalid);
+      await this.repository.markSynced(stored.decks, stored.cards, stored.reviewEvents);
       await this.repository.setSyncMeta(this.userId, { epoch: seeded.epoch, cursor: seeded.cursor });
       // Anything changed during the upload is still pending; send it now.
       this.rerunRequested = true;
@@ -277,8 +331,10 @@ export class SyncEngine {
     }
 
     const everything = await remote.pull(serverEpoch);
-    await this.repository.replaceWithServerCopy(this.userId, everything);
+    const kept = await this.repository.replaceWithServerCopy(this.userId, everything);
     await this.repository.setSyncMeta(this.userId, { epoch: serverEpoch, cursor: everything.cursor });
+    // Cards made before signing in are still queued; send them now.
+    if (kept) this.rerunRequested = true;
     return { cardsApplied: true, waiting: false };
   }
 
@@ -314,6 +370,23 @@ export class SyncEngine {
     if (!this.disposed) this.onStatus(this.status);
     return this.status;
   }
+}
+
+/** Each record's key, and a value that changes whenever its content does. */
+function versions({ decks, cards, reviewEvents }: SyncRecords): [string, string][] {
+  return [
+    ...decks.map((deck): [string, string] => [`deck:${deck.id}`, deck.lastModified]),
+    ...cards.map((card): [string, string] => [`card:${card.id}`, card.lastModified]),
+    ...reviewEvents.map((event): [string, string] => [`reviewEvent:${event.eventId}`, event.undone ? 'undone' : 'kept']),
+  ];
+}
+
+function withoutKeys(records: SyncRecords, keys: { has(key: string): boolean }): SyncRecords {
+  return {
+    decks: records.decks.filter((deck) => !keys.has(`deck:${deck.id}`)),
+    cards: records.cards.filter((card) => !keys.has(`card:${card.id}`)),
+    reviewEvents: records.reviewEvents.filter((event) => !keys.has(`reviewEvent:${event.eventId}`)),
+  };
 }
 
 function isNetworkError(message: string): boolean {

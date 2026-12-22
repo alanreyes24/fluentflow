@@ -332,3 +332,55 @@ test('a saved server token goes with every OmniVoice request', async () => {
   await run([{ text: 'Da.', language: 'bs' }], 'omnivoice:male');
   assert.equal(omniCalls[0].authorization, 'Bearer meshnet-secret');
 });
+
+test('a clip the model gets wrong is not paid for again on the next pass', async (t) => {
+  // A minute of audio for one word.
+  const long = Buffer.alloc(24_000 * 2 * 60).toString('base64');
+  respond = () => new Response(
+    JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'audio/L16;rate=24000', data: long } }] } }] }),
+    { status: 200 },
+  );
+  const items = [{ text: 'equivocado', language: 'es' }];
+  assert.equal((await run(items, 'Aoede')).failed, 1);
+  assert.equal(calls.length, 1);
+
+  const again = await run(items, 'Aoede');
+  assert.equal(calls.length, 1, 'the next pass leaves it alone');
+  assert.equal(again.failed, 1, 'and still reports it');
+  assert.ok(again.error);
+
+  // A day later it gets another chance.
+  respond = () => wavResponse();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 25 * 60 * 60_000 });
+  assert.equal((await run(items, 'Aoede')).ready, 1);
+  assert.equal(calls.length, 2);
+});
+
+for (const [name, answer] of [
+  ['that is off', () => { throw new TypeError('fetch failed'); }],
+  ['paused for other work', () => new Response('{"error":"OmniVoice is paused."}', { status: 503 })],
+]) {
+  test(`asking again does not cut short the wait for an OmniVoice server ${name}`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    speechServer = `http://gpu-${name.length}:8765`;
+    let down = true;
+    respondOmni = () => (down ? answer() : new Response(Buffer.from(wavBytes()), { headers: { 'content-type': 'audio/wav' } }));
+    const items = Array.from({ length: 40 }, (_, i) => ({ text: `čekanje ${name} ${i}.`, language: 'bs' }));
+    let last = null;
+    const ask = () => ai.prepareSpeech(items, 'omnivoice:female', (value) => { last = value; });
+
+    await ask();
+    await until(t, () => omniCalls.length === 16 && omniOpen === 0 && last.waiting);
+    for (let pass = 0; pass < 3; pass++) {
+      await ask();
+      for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(omniCalls.length, 16, 'no request before the wait is over');
+    assert.equal(last.waiting, true);
+
+    down = false;
+    await until(t, () => !last.running, 1_000);
+    assert.equal(last.ready, 40);
+    assert.equal(last.failed, 0);
+  });
+}

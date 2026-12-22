@@ -350,6 +350,11 @@ async function speech({ text, language, voice }) {
  * flight. A server that cannot be reached stops the run, like a refused key:
  * the machine is asleep or off, and every card would fail the same way. The
  * next launch, edit or sync asks again.
+ *
+ * The page asks after every sync, so what one pass learned has to outlive it:
+ * a clip that failed is not asked for again until a cool-down is over (each try
+ * at a Gemini clip costs one of the day's requests), and a server that was not
+ * answering is still being waited for.
  */
 const SPEECH_MAX_CONCURRENCY = 4;
 const OMNIVOICE_CONCURRENCY = 16;
@@ -357,13 +362,19 @@ const SPEECH_RETRY_LIMIT = 6;
 /** First and longest wait before asking an OmniVoice server that did not answer again. */
 const SERVER_WAIT_MS = 15_000;
 const SERVER_WAIT_MAX_MS = 5 * 60_000;
+/** How long a clip is left alone after the model got it wrong, or after every retry failed. */
+const REFUSED_CLIP_MS = 24 * 60 * 60_000;
+const FAILED_CLIP_MS = 60 * 60_000;
+/** Failed clips by name: `{ source, until, message }`. Kept until the app quits. */
+const failedClips = new Map();
 
 function maxConcurrency(core, voice) {
   return core.isOmniVoiceVoice(voice) ? OMNIVOICE_CONCURRENCY : SPEECH_MAX_CONCURRENCY;
 }
 const backfill = {
   queue: [],
-  queued: new Set(),
+  /** Names of clips a worker has taken, whether being made or waiting to retry. */
+  active: new Set(),
   running: 0,
   concurrency: SPEECH_MAX_CONCURRENCY,
   /** The most clips at once for this voice; the run comes back up to it after a slow spell. */
@@ -382,6 +393,8 @@ const backfill = {
   stopped: false,
   onProgress: null,
   voice: undefined,
+  /** The key or server clips come from; a new one makes past failures moot. */
+  source: null,
 };
 
 function backfillStatus() {
@@ -429,27 +442,39 @@ async function prepareSpeech(items, voice, onProgress) {
 
   // A card whose deck came with a recording needs nothing made.
   const missing = [...wanted.values()].filter((item) => !cached.has(`${item.name}.wav`) && !cached.has(item.recording));
+  const source = local ? `${cloud.speechServer()}\u001f${cloud.speechServerToken() ?? ''}` : cloud.apiKey();
+  const now = Date.now();
+  const coolingDown = [];
+  const askable = missing.filter((item) => {
+    const failure = failedClips.get(item.name);
+    if (!failure || failure.source !== source || failure.until <= now) return true;
+    coolingDown.push(failure);
+    return false;
+  });
+  // The same run asked for again keeps its pace and any wait it is in.
+  const sameRun = backfill.source === source && backfill.voice === voice;
+  const waitingForServer = sameRun && backfill.serverWaits > 0;
+  backfill.source = source;
   backfill.voice = voice;
   backfill.onProgress = onProgress;
   backfill.stopped = false;
   // A daily-cap pause outlives a new to-do list; the cap has not reset. It is
   // Gemini's cap, so it does not hold up an OmniVoice run.
-  if (local) {
-    backfill.pausedUntil = 0;
-    backfill.resumesAt = null;
-  }
-  const paused = backfill.resumesAt && backfill.resumesAt > Date.now();
-  backfill.error = paused ? backfill.error : null;
+  if (local) backfill.resumesAt = null;
+  const paused = backfill.resumesAt && backfill.resumesAt > now;
+  if (!sameRun) backfill.pausedUntil = paused ? backfill.resumesAt : 0;
+  if (!paused && !waitingForServer) backfill.error = coolingDown[0]?.message ?? null;
   backfill.total = wanted.size;
   backfill.ready = wanted.size - missing.length;
-  backfill.failed = 0;
+  backfill.failed = coolingDown.length;
   // Replace the to-do list. Clips already being made finish on their own.
-  backfill.queue = missing.filter((item) => !speechInFlight.has(item.name));
-  backfill.queued = new Set(backfill.queue.map((item) => item.name));
+  backfill.queue = askable.filter((item) => !speechInFlight.has(item.name) && !backfill.active.has(item.name));
   backfill.maxConcurrency = maxConcurrency(core, voice);
-  backfill.concurrency = paused && !local ? 1 : backfill.maxConcurrency;
-  backfill.serverWaits = 0;
-  backfill.serverWaitUntil = 0;
+  if (!sameRun) {
+    backfill.concurrency = paused ? 1 : backfill.maxConcurrency;
+    backfill.serverWaits = 0;
+    backfill.serverWaitUntil = 0;
+  }
   reportBackfill();
   pumpBackfill();
   return backfillStatus();
@@ -459,12 +484,21 @@ function pumpBackfill() {
   while (!backfill.stopped && backfill.running < backfill.concurrency && backfill.queue.length > 0) {
     const item = backfill.queue.shift();
     backfill.running++;
+    backfill.active.add(item.name);
     void makeClip(item).finally(() => {
       backfill.running--;
+      backfill.active.delete(item.name);
       reportBackfill();
       pumpBackfill();
     });
   }
+}
+
+/** Count a clip as failed, and leave it alone for a while. */
+function failClip(item, error, coolDownMs) {
+  backfill.failed++;
+  backfill.error = error.message;
+  failedClips.set(item.name, { source: backfill.source, until: Date.now() + coolDownMs, message: error.message });
 }
 
 async function makeClip(item, attempt = 0) {
@@ -500,14 +534,13 @@ async function makeClip(item, attempt = 0) {
     }
     if (status === 422) {
       // The model said more than the card. Asking again costs a request
-      // from a small daily allowance, so it is left for the next pass.
-      backfill.failed++;
-      backfill.error = error.message;
+      // from a small daily allowance, so it is left for another day.
+      failClip(item, error, REFUSED_CLIP_MS);
       return;
     }
-    if (error?.name === 'OmniVoiceUnreachableError') {
-      // The GPU machine is asleep, offline, or too busy to answer in time
-      // (another program holding its memory). Wait and ask again, longer each
+    if (error?.name === 'OmniVoiceUnreachableError' || (status === 503 && String(backfill.voice).startsWith('omnivoice:'))) {
+      // The GPU machine is asleep, offline, too busy to answer in time (another
+      // program holding its memory), or paused while someone is using it (503). Wait and ask again, longer each
       // time, instead of ending the run: an ended run stays ended until the
       // next launch, edit or sync. Fewer clips at once make smaller batches,
       // which finish in time on a shared GPU. Every card already waiting
@@ -538,8 +571,8 @@ async function makeClip(item, attempt = 0) {
       }
       return makeClip(item, attempt + 1);
     }
-    backfill.failed++;
-    backfill.error = error.message;
+    // Any other 4xx is about this clip and will not change; the rest may pass.
+    failClip(item, error, status >= 400 && status < 429 ? REFUSED_CLIP_MS : FAILED_CLIP_MS);
   }
 }
 

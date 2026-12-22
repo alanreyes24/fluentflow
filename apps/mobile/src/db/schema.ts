@@ -249,6 +249,17 @@ const migrations: Migration[] = [
       ALTER TABLE example_cache ADD COLUMN meaning TEXT;
     `);
   },
+  // 19 — `undone`: an answer taken back after it was logged, which must stop
+  // counting on every device. `claimed`: a record made before signing in and
+  // not uploaded yet, which the first download of the account must not drop.
+  async (db) => {
+    await db.execAsync(`
+      ALTER TABLE review_log ADD COLUMN undone INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE review_log ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE cards ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE decks ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0;
+    `);
+  },
 ];
 
 export async function migrate(db: SQLiteDatabase): Promise<void> {

@@ -24,6 +24,15 @@ export interface SyncChanges extends SyncRecords {
 
 export interface PushResult {
   rejected: { decks: Deck[]; cards: Card[] };
+  /** Records the server would not store. Absent when it stored everything. */
+  invalid?: InvalidRecord[];
+}
+
+/** A record the server refused, and why. The others in the request were stored. */
+export interface InvalidRecord {
+  kind: 'deck' | 'card' | 'reviewEvent';
+  id: string;
+  message: string;
 }
 
 /** The server's collection was seeded with a different epoch (or not at all). */
@@ -38,7 +47,7 @@ export class EpochMismatchError extends Error {
 
 export interface SyncRemote {
   state(): Promise<{ epoch: string | null }>;
-  seed(records: SyncRecords, replaceEpoch?: string | null): Promise<{ epoch: string; cursor: string }>;
+  seed(records: SyncRecords, replaceEpoch?: string | null): Promise<{ epoch: string; cursor: string; invalid?: InvalidRecord[] }>;
   push(epoch: string, records: SyncRecords): Promise<PushResult>;
   pull(epoch: string, since?: string): Promise<SyncChanges>;
   /** The account's settings as the server holds them. */
@@ -160,11 +169,12 @@ export function createSyncRemote(
     seed: (records, replaceEpoch = null) =>
       request('/api/sync/seed', {
         method: 'POST',
-        body: JSON.stringify({ ...toWire(records), replaceEpoch }),
+        body: JSON.stringify({ ...toWire(records), replaceEpoch, partial: true }),
       }),
 
     async push(epoch, records) {
       const rejected: PushResult['rejected'] = { decks: [], cards: [] };
+      const invalid: InvalidRecord[] = [];
       // Decks first, so a pulled card never arrives on another device before
       // the deck it belongs to.
       const slices = [
@@ -175,12 +185,13 @@ export function createSyncRemote(
       for (const part of slices) {
         const result = await request<PushResult>('/api/sync/push', {
           method: 'POST',
-          body: JSON.stringify({ epoch, ...toWire(part) }),
+          body: JSON.stringify({ epoch, ...toWire(part), partial: true }),
         });
         rejected.decks.push(...result.rejected.decks);
         rejected.cards.push(...result.rejected.cards.map(normalizeCard));
+        invalid.push(...(result.invalid ?? []));
       }
-      return { rejected };
+      return { rejected, invalid };
     },
 
     async pull(epoch, since) {

@@ -102,6 +102,11 @@ export interface ReviewEvent {
   easeFactor: number;
   reviewedAt: IsoDate;
   syncStatus: SyncStatus;
+  /**
+   * The answer was undone. The event stays, so every device that already has
+   * it learns to stop counting it. Only ever goes from absent to true.
+   */
+  undone?: true;
 }
 
 export interface Deck {
