@@ -77,7 +77,8 @@ export interface AppState {
   fsrsOptimizing: number | null;
   /** Re-read decks from SQLite. Called after any mutation. */
   refreshDecks: () => Promise<void>;
-  syncNow: () => Promise<void>;
+  /** Sync now, and answer how it went, or null when there is nothing to sync with. */
+  syncNow: () => Promise<SyncStatus | null>;
   signIn: (email: string, password: string) => Promise<void>;
   register: (email: string, password: string) => Promise<void>;
   continueOffline: () => void;
@@ -386,8 +387,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [optimizeFsrs]);
 
   const syncNow = useCallback(async () => {
-    await engineRef.current?.sync();
+    const status = (await engineRef.current?.sync()) ?? null;
     await refreshDecks();
+    return status;
   }, [refreshDecks]);
 
   // `npm run cli` in the desktop app. The handler reads the latest state
