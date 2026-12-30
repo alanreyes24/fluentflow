@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import type { Card, Deck } from '@fluentflow/core';
@@ -25,6 +25,9 @@ import { useTheme } from '../../src/ui/theme';
 
 type Filter = 'all' | 'active' | 'suspended' | 'starred';
 
+/** How long typing has to pause before the collection is searched. */
+const SEARCH_DELAY_MS = 150;
+
 /**
  * Collection-wide card management. The deck page remains the focused editor;
  * this is for finding a card anywhere, viewing suspended cards, and applying
@@ -44,18 +47,37 @@ export default function CardsScreen() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
+  // What the box says now, for a reload that started before the last keystroke.
+  const latestQuery = useRef('');
+  const latestLoad = useRef(0);
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   const load = useCallback(async () => {
     if (!repository || !user) return;
+    clearTimeout(searchTimer.current);
+    const request = ++latestLoad.current;
     const [found, collectionDecks] = await Promise.all([
-      repository.searchCards(user.id, query),
+      repository.searchCards(user.id, latestQuery.current),
       repository.listDecks(user.id),
     ]);
+    // Searches can finish out of order. Only the newest one may fill the list.
+    if (request !== latestLoad.current) return;
     setCards(found);
     setDecks(collectionDecks);
     setLoading(false);
-  }, [repository, user, query]);
+  }, [repository, user]);
 
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useFocusEffect(useCallback(() => {
+    void load();
+    return () => clearTimeout(searchTimer.current);
+  }, [load]));
+
+  const search = (text: string) => {
+    setQuery(text);
+    latestQuery.current = text;
+    clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => void load(), SEARCH_DELAY_MS);
+  };
 
   const visible = useMemo(() => cards.filter((card) => {
     if (filter === 'active') return !card.suspended;
@@ -67,7 +89,7 @@ export default function CardsScreen() {
   const deckNames = useMemo(() => new Map(decks.map((deck) => [deck.id, deck.name])), [decks]);
   const hasFilters = query.trim().length > 0 || filter !== 'all';
   const clearFilters = () => {
-    setQuery('');
+    search('');
     setFilter('all');
   };
 
@@ -108,7 +130,7 @@ export default function CardsScreen() {
               label={t('searchCards')}
               hint={t('searchCardsHint')}
               value={query}
-              onChangeText={setQuery}
+              onChangeText={search}
               autoCapitalize="none"
               autoCorrect={false}
             />
