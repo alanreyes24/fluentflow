@@ -200,7 +200,7 @@ export function createAppState(options: HarnessOptions = {}): AppState {
     optimizeFsrs: jest.fn(async () => null),
     fsrsOptimizing: null,
     refreshDecks: jest.fn(async () => {}),
-    syncNow: jest.fn(async () => {}),
+    syncNow: jest.fn(async () => null),
     signIn: jest.fn(async () => {}),
     register: jest.fn(async () => {}),
     continueOffline: jest.fn(),

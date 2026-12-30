@@ -3,6 +3,7 @@ import SettingsScreen from '../app/(app)/settings';
 import { ExampleService } from '../src/ai/service';
 import { Repository } from '../src/db/repository';
 import * as model from '../src/ai/model';
+import * as backupFile from '../src/backup-file';
 import { createTestRepository } from './fakes/database';
 import { mockRouter, renderScreen, TEST_USER } from './setup';
 import type { DesktopBridge, WebBundleStatus } from '../src/desktop';
@@ -169,5 +170,40 @@ describe('SettingsScreen', () => {
   it('shows the theme the account chose on another device', async () => {
     await renderScreen(<SettingsScreen />, { repository, overrides: { settings: { theme: 'dark' } } });
     expect(screen.getByRole('button', { name: 'Dark', selected: true })).toBeTruthy();
+  });
+
+  it('saves a backup, shows what is in it, and restores it once confirmed', async () => {
+    const deck = await repository.createDeck(TEST_USER.id, 'Spanish', 'es');
+    await repository.rateCard(await repository.addCard(TEST_USER.id, deck, 'hablar', 'to speak'), 'good');
+    const save = jest.spyOn(backupFile, 'saveBackupFile').mockResolvedValue(true);
+
+    const { state } = await renderScreen(<SettingsScreen />, { repository });
+    await fireEvent.press(screen.getByRole('button', { name: 'Save a backup' }));
+    await screen.findByText('Backup created: 1 decks, 1 cards, 1 reviews.');
+    const [name, contents] = save.mock.calls[0]!;
+    expect(name).toMatch(/^fluentflow-backup-\d{4}-\d{2}-\d{2}\.json$/);
+
+    await repository.deleteDeck(deck);
+    jest.spyOn(backupFile, 'pickBackupFile').mockResolvedValue(contents);
+    await fireEvent.press(screen.getByRole('button', { name: 'Restore from a backup' }));
+    await screen.findByText(/^Backup from .*: 1 decks, 1 cards, 1 reviews\.$/);
+    // Choosing a file writes nothing.
+    expect(await repository.listDecks(TEST_USER.id)).toEqual([]);
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Restore' }));
+    await screen.findByText('Restored: 1 decks and 1 cards brought back, 0 updated, 0 reviews added.');
+    expect(await repository.listCards(deck.id)).toHaveLength(1);
+    expect(state.refreshDecks).toHaveBeenCalled();
+    // The harness has no server to answer, so the screen says what that means.
+    expect(state.syncNow).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(/server could not be reached/)).toBeTruthy();
+  });
+
+  it('says so when the chosen file is not a backup', async () => {
+    jest.spyOn(backupFile, 'pickBackupFile').mockResolvedValue('front,back');
+    await renderScreen(<SettingsScreen />, { repository });
+    await fireEvent.press(screen.getByRole('button', { name: 'Restore from a backup' }));
+    await screen.findByText(/not a FluentFlow backup/);
+    expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull();
   });
 });

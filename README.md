@@ -19,6 +19,7 @@ be wrong, so check anything that looks off.
   Every definition the app fills in comes from Gemini.
 - Local SQLite storage, with optional account sync through the hosted server's
   Postgres database (Firebase is used only to sign in).
+- Backup files with every deck, card and review, saved and restored in Settings.
 - An Electron desktop app and an Expo UI shared with the browser and mobile targets.
 
 macOS and the browser are the main development paths. Windows packaging is
@@ -131,6 +132,24 @@ regenerate it with `node scripts/desktop-shell-fingerprint.mjs`.
 The server verifies Firebase ID tokens with only the project id. Set
 `FIREBASE_SERVICE_ACCOUNT_JSON` (the key file's contents) only if you also want
 revoked-token checks.
+
+## Backups
+
+Sync is not a backup: a deck deleted on one device is deleted on all of them.
+**Settings → Backup** saves every deck, card and review to a JSON file, which is
+not encrypted. Account settings and API keys are not in it.
+
+Restoring merges the file into what is there and removes nothing:
+
+- Decks and cards deleted since the backup come back, on every synced device,
+  with the reviews and edits made before they were deleted.
+- For a card that still exists, the newer schedule and the newer content stay.
+- Review histories are combined, without counting an answer twice.
+- A backup from a different account is added as a copy.
+
+The app syncs before it restores, because it has to know about a deletion to
+undo it. After an offline restore, something deleted on another device can
+disappear again at the next sync; restoring once more brings it back.
 
 ## Data and privacy
 
