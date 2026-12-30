@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Linking, ScrollView, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import {
+  BackupError,
   DEFAULT_OMNIVOICE_VOICE,
   DEFAULT_SPEECH_VOICE,
   LANGUAGE_NAMES,
@@ -9,9 +10,12 @@ import {
   SPEECH_VOICES,
   SUPPORTED_LANGUAGES,
   isOmniVoiceVoice,
+  parseBackup,
+  type Backup,
   type LanguageCode,
 } from '@fluentflow/core';
 import type { FsrsOptimizeOutcome } from '../../src/state/fsrs-optimize';
+import { backupFileName, pickBackupFile, saveBackupFile } from '../../src/backup-file';
 import { useI18n } from '../../src/i18n';
 import { useApp } from '../../src/state/app';
 import { desktopBridge, type DesktopBridge, type WebBundleStatus } from '../../src/desktop';
@@ -60,8 +64,8 @@ import {
 import { requestSpeechBackfill, useSpeechBackfillStatus } from '../../src/state/speech-backfill';
 
 /**
- * Settings: interface language, appearance, where examples come from, and the
- * account.
+ * Settings: interface language, appearance, where examples come from, backups,
+ * and the account.
  *
  * The examples section exists because "why are my examples generic?" is the
  * question this app will be asked most, and the answer is now exactly one
@@ -105,6 +109,8 @@ export default function SettingsScreen() {
         {speechSupported() ? <ReadAloudSection /> : null}
 
         {user ? <FsrsSection /> : null}
+
+        {user ? <BackupSection /> : null}
 
         <Section title={t('account')}>
           <Label variant="body">{user?.email ?? t('workOffline')}</Label>
@@ -228,6 +234,153 @@ function FsrsSection() {
     </Section>
   );
 }
+
+/**
+ * Save everything to a file, and merge such a file back in.
+ *
+ * The file's contents are shown before anything is written. Restoring syncs
+ * first: a deletion made on another device has to be known here before the
+ * restored copy can be marked newer than it.
+ */
+function BackupSection() {
+  const { t } = useI18n();
+  const theme = useTheme();
+  const { repository, user, cloudAvailable, syncNow, refreshDecks } = useApp();
+  const [busy, setBusy] = useState<'save' | 'restore' | null>(null);
+  const [chosen, setChosen] = useState<Backup | null>(null);
+  const [messages, setMessages] = useState<string[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  const counts = (backup: Backup) => ({
+    decks: backup.decks.length,
+    cards: backup.cards.length,
+    reviews: backup.reviewEvents.length,
+  });
+
+  const run = async (
+    action: 'save' | 'restore',
+    failed: 'backupSaveFailed' | 'backupRestoreFailed',
+    work: () => Promise<void>,
+  ) => {
+    setBusy(action);
+    setError(null);
+    setMessages([]);
+    try {
+      await work();
+    } catch (cause) {
+      if (cause instanceof BackupError) {
+        setError(t(BACKUP_ERRORS[cause.code]));
+      } else {
+        setError(t(failed, { message: cause instanceof Error ? cause.message : String(cause) }));
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const save = () =>
+    run('save', 'backupSaveFailed', async () => {
+      if (!repository || !user) return;
+      const contents = await repository.createBackup(user.id);
+      // Read back as a restore would, so a file that is not whole says so now.
+      const backup = parseBackup(contents);
+      if (!(await saveBackupFile(backupFileName(), contents))) return;
+      setMessages([
+        t('backupSaved', counts(backup)),
+        ...(backup.invalid.length > 0 ? [t('backupSaveSkipped', { count: backup.invalid.length })] : []),
+      ]);
+    });
+
+  const choose = () =>
+    run('restore', 'backupRestoreFailed', async () => {
+      setChosen(null);
+      const contents = await pickBackupFile();
+      if (contents !== null) setChosen(parseBackup(contents));
+    });
+
+  const restore = (backup: Backup) =>
+    run('restore', 'backupRestoreFailed', async () => {
+      if (!repository || !user) return;
+      const started = Date.now();
+      const status = await syncNow();
+      const synced =
+        !cloudAvailable || user.anonymous ||
+        status?.state === 'waiting' ||
+        Date.parse(status?.lastSyncedAt ?? '') >= started;
+
+      const summary = await repository.restoreBackup(user.id, backup);
+      setChosen(null);
+      const { decksRestored: decks, cardsRestored: cards, updated, reviewsRestored: reviews } = summary;
+      setMessages([
+        decks + cards + updated + reviews > 0
+          ? t('backupRestored', { decks, cards, updated, reviews })
+          : t('backupNothingToDo'),
+        ...(backup.invalid.length > 0 ? [t('backupSkipped', { count: backup.invalid.length })] : []),
+        ...(synced ? [] : [t('backupNotSynced')]),
+      ]);
+      await refreshDecks();
+      void syncNow();
+    });
+
+  return (
+    <Section title={t('backupSection')}>
+      <Label variant="caption" tone="faint">{t('backupHint')}</Label>
+      <Spacer size={theme.spacing.sm} />
+      {chosen ? (
+        <>
+          <Label variant="body">
+            {t('backupPreview', { date: new Date(chosen.createdAt).toLocaleString(), ...counts(chosen) })}
+          </Label>
+          <Label variant="caption" tone="muted">{t('backupPreviewHint')}</Label>
+          <Spacer size={theme.spacing.sm} />
+          <Row gap={theme.spacing.sm}>
+            <Button
+              label={t('backupConfirm')}
+              onPress={() => void restore(chosen)}
+              loading={busy === 'restore'}
+              disabled={busy !== null}
+              style={styles.grow}
+            />
+            <Button
+              label={t('cancel')}
+              variant="ghost"
+              onPress={() => setChosen(null)}
+              disabled={busy !== null}
+              style={styles.grow}
+            />
+          </Row>
+        </>
+      ) : (
+        <>
+          <Button
+            label={t('backupSave')}
+            variant="secondary"
+            onPress={() => void save()}
+            loading={busy === 'save'}
+            disabled={busy !== null}
+          />
+          <Button
+            label={t('backupRestore')}
+            variant="ghost"
+            onPress={() => void choose()}
+            loading={busy === 'restore'}
+            disabled={busy !== null}
+          />
+        </>
+      )}
+      {messages.map((message) => (
+        <Label key={message} variant="caption" tone="muted">{message}</Label>
+      ))}
+      {error ? <Label variant="caption" tone="danger">{error}</Label> : null}
+    </Section>
+  );
+}
+
+const BACKUP_ERRORS = {
+  unreadable: 'backupUnreadable',
+  'newer-version': 'backupNewer',
+  'other-account': 'backupOtherAccount',
+} as const;
 
 /**
  * Where example sentences come from, and how to fix it when they are generic.

@@ -28,3 +28,6 @@ export * from './text/sentence.js';
 
 export * from './sync/merge.js';
 export * from './sync/settings.js';
+
+export * from './validate.js';
+export * from './backup.js';

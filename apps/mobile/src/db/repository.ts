@@ -1,5 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import {
+  BackupError,
   CARD_SCHEDULE_FIELDS,
   EMPTY_RATING_COUNTS,
   FSRS_DEFAULT_PARAMETERS,
@@ -20,14 +21,18 @@ import {
   isInterdayLearningCard,
   isSettingValue,
   mergeSettings,
+  planRestore,
   recomputeCardCounts,
+  rehomeBackup,
   reviewCard,
   sameSettings,
   schedulingStateFor,
+  serializeBackup,
   softDelete,
   touch,
   touchDerived,
   uuid,
+  type Backup,
   type Card,
   type CollectionSummary,
   type DayCount,
@@ -36,6 +41,7 @@ import {
   type MissedCard,
   type RatingCounts,
   type RatingName,
+  type RestoreSummary,
   type ReviewEvent,
   type ReviewHistoryEntry,
   type SettingEntry,
@@ -46,6 +52,7 @@ import {
   type TargetLanguage,
   type UserSettings,
 } from '@fluentflow/core';
+import { LOCAL_USER_ID } from '../firebase/config';
 
 /**
  * All local reads and writes.
@@ -671,6 +678,86 @@ export class Repository {
     });
   }
 
+  // --- backup --------------------------------------------------------------
+
+  /** The contents of a backup file: live decks and cards, and every answer. */
+  async createBackup(userId: string, now: Date = new Date()): Promise<string> {
+    let contents = '';
+    // In a transaction so a sync cannot change half of it while it is read.
+    await this.transaction(async () => {
+      contents = serializeBackup(userId, await this.collectionForUpload(userId), now);
+    });
+    return contents;
+  }
+
+  /**
+   * Merge a backup into the account; `planRestore` in core decides how.
+   *
+   * What changes is queued for upload and marked `claimed`, like records made
+   * before signing in: if this device has yet to meet the server's collection,
+   * downloading it must not drop what was just restored.
+   */
+  async restoreBackup(userId: string, file: Backup, now: Date = new Date()): Promise<RestoreSummary> {
+    let summary: RestoreSummary | null = null;
+    await this.transaction(async () => {
+      const backup = await this.backupFor(userId, file);
+      const plan = planRestore(backup, await this.collectionForUpload(userId), userId, now);
+      await this.writeDecks(plan.decks);
+      await this.writeCards(plan.cards);
+      for (const { id } of plan.decks) await this.db.runAsync('UPDATE decks SET claimed = 1 WHERE id = ?', id);
+      for (const { id } of plan.cards) await this.db.runAsync('UPDATE cards SET claimed = 1 WHERE id = ?', id);
+      for (const event of plan.reviewEvents) {
+        await this.db.runAsync(
+          `INSERT INTO review_log (eventId, cardId, userId, rating, interval, easeFactor, reviewedAt, syncStatus, undone, claimed)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, 1)
+           ON CONFLICT (eventId) DO UPDATE SET
+             undone = 1, previousState = NULL, syncStatus = 'pending', claimed = 1`,
+          event.eventId,
+          event.cardId,
+          userId,
+          event.rating,
+          event.interval,
+          event.easeFactor,
+          event.reviewedAt,
+          event.undone ? 1 : 0,
+        );
+      }
+      for (const deck of await this.listDecks(userId)) await this.refreshDeckCount(deck.id);
+      summary = plan.summary;
+    });
+    return summary!;
+  }
+
+  /**
+   * The backup under ids this account can use.
+   *
+   * Ids are unique on the device, not per account, so writing another
+   * account's ids would take its cards away from it. A backup from a different
+   * account is restored as a copy instead. Without an account that is refused
+   * when the cards' owner is on this device: signing in later would leave that
+   * owner with everything twice.
+   */
+  private async backupFor(userId: string, backup: Backup): Promise<Backup> {
+    const taken = await this.db.getAllAsync<{ id: string }>(
+      `SELECT id FROM decks WHERE userId != ?1
+       UNION ALL SELECT id FROM cards WHERE userId != ?1
+       UNION ALL SELECT eventId AS id FROM review_log WHERE userId != ?1`,
+      userId,
+    );
+    const takenIds = new Set(taken.map((row) => row.id));
+    const clash = [
+      ...backup.decks.map((deck) => deck.id),
+      ...backup.cards.map((card) => card.id),
+      ...backup.reviewEvents.map((event) => event.eventId),
+    ].some((id) => takenIds.has(id));
+    if (userId === LOCAL_USER_ID) {
+      if (clash) throw new BackupError('other-account');
+      return backup;
+    }
+    const otherAccount = backup.userId !== userId && backup.userId !== LOCAL_USER_ID;
+    return clash || otherAccount ? rehomeBackup(backup, userId) : backup;
+  }
+
   // --- progress ------------------------------------------------------------
 
   async deckProgress(deckId: string, now: Date = new Date()): Promise<DeckProgress> {
@@ -1097,7 +1184,7 @@ export class Repository {
     userId: string,
   ): Promise<{ decks: Deck[]; cards: Card[]; reviewEvents: ReviewEvent[] }> {
     const decks = await this.db.getAllAsync<DeckRow>('SELECT * FROM decks WHERE userId = ?', userId);
-    const cards = await this.db.getAllAsync<CardRow>('SELECT * FROM cards WHERE userId = ?', userId);
+    const cards = await this.db.getAllAsync<CardRow>('SELECT * FROM cards WHERE userId = ? ORDER BY rowid', userId);
     return {
       decks: decks.map(toDeck),
       cards: cards.map(toCard),

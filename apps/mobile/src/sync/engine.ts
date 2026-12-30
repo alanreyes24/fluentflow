@@ -87,6 +87,8 @@ export class SyncEngine {
   private remote: SyncRemote | null = null;
   private status: SyncStatus = { state: 'idle', pending: 0, lastSyncedAt: null, error: null };
   private running = false;
+  /** The running {@link sync}, for callers that arrive while it is under way. */
+  private current: Promise<SyncStatus> | null = null;
   /** Set when a trigger arrives mid-cycle; drives exactly one re-run. */
   private rerunRequested = false;
   private online = true;
@@ -157,6 +159,9 @@ export class SyncEngine {
    * the event that says the network is back and believe it is offline until
    * restarted. The poll probes once per pull interval, so a stale hint costs
    * one doomed request now and then instead of stopping sync for good.
+   *
+   * A call made while a cycle is running resolves when that one finishes, so
+   * whoever awaits it can rely on the server's changes being here.
    */
   async sync(options: { probe?: boolean } = {}): Promise<SyncStatus> {
     if (this.disposed) return this.status;
@@ -170,10 +175,15 @@ export class SyncEngine {
     }
     if (this.running) {
       this.rerunRequested = true;
-      return this.status;
+      return this.current ?? this.status;
     }
 
     this.running = true;
+    this.current = this.run(this.remote);
+    return this.current;
+  }
+
+  private async run(remote: SyncRemote): Promise<SyncStatus> {
     this.lastCycleAt = Date.now();
     if (this.status.state !== 'waiting') this.emit({ state: 'syncing', error: null });
 
@@ -181,11 +191,11 @@ export class SyncEngine {
       let waiting = false;
       do {
         this.rerunRequested = false;
-        const outcome = await this.cycle(this.remote);
+        const outcome = await this.cycle(remote);
         waiting = outcome.waiting;
         if (outcome.cardsApplied) await this.onRemoteCardsApplied?.();
       } while (this.rerunRequested && !this.disposed);
-      await this.exchangeSettings(this.remote);
+      await this.exchangeSettings(remote);
       // The server answered, whatever the platform last said.
       this.online = true;
       this.failures = 0;
@@ -209,6 +219,7 @@ export class SyncEngine {
       });
     } finally {
       this.running = false;
+      this.current = null;
     }
   }
 
