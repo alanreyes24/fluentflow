@@ -302,7 +302,9 @@ function applyContentSecurityPolicy() {
             "default-src 'self'",
             // Metro's dev bundle needs eval; the packaged build does not, and
             // does not get it.
-            `script-src 'self'${DEV_URL ? " 'unsafe-eval'" : ''}`,
+            // SQLite is WebAssembly, which needs its own permission; this one
+            // allows compiling wasm but not evaluating strings as JavaScript.
+            `script-src 'self' 'wasm-unsafe-eval'${DEV_URL ? " 'unsafe-eval'" : ''}`,
             // react-native-web injects styles at runtime.
             "style-src 'self' 'unsafe-inline'",
             "img-src 'self' data: blob:",
