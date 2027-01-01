@@ -2,6 +2,7 @@ import { fireEvent, screen } from '@testing-library/react-native';
 import StudyScreen from '../app/(app)/study/[deckId]';
 import { ExampleService } from '../src/ai/service';
 import { Repository } from '../src/db/repository';
+import { setAutoReadEnabled, setSpeechMuted, speechMuted } from '../src/speech';
 import { createTestRepository } from './fakes/database';
 import { mockSearchParams, renderScreen, TEST_USER } from './setup';
 
@@ -32,6 +33,8 @@ describe('StudyScreen example audio', () => {
   });
 
   afterEach(async () => {
+    setSpeechMuted(false);
+    delete (globalThis as { localStorage?: unknown }).localStorage;
     delete (globalThis as { speechSynthesis?: unknown }).speechSynthesis;
     delete (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
     await context.close();
@@ -44,6 +47,15 @@ describe('StudyScreen example audio', () => {
       cancel: () => undefined,
       addEventListener: () => undefined,
       removeEventListener: () => undefined,
+    };
+  }
+
+  function installStorage() {
+    const stored = new Map<string, string>();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+      removeItem: (key: string) => void stored.delete(key),
     };
   }
 
@@ -76,6 +88,37 @@ describe('StudyScreen example audio', () => {
 
     expect(spoken.map((utterance) => utterance.text)).toEqual(['Knjigu koju si mi dao već sam pročitao.']);
     expect(spoken[0]!.voice?.name).toBe('Lana');
+  });
+
+  it('mutes cards and sentences, remembers it, and says so when a speaker is pressed', async () => {
+    installStorage();
+    installVoices([LANA]);
+    await revealBosnianCard();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Mute' }));
+    expect(speechMuted()).toBe(true);
+    await fireEvent.press(screen.getByRole('button', { name: 'Read aloud (R)' }));
+    await fireEvent.press(screen.getAllByRole('button', { name: 'Read sentence aloud' })[0]!);
+    expect(spoken).toEqual([]);
+    expect(screen.getByText('Sound is muted. Unmute to hear cards.')).toBeTruthy();
+
+    await fireEvent.press(screen.getByRole('button', { name: 'Unmute' }));
+    expect(speechMuted()).toBe(false);
+    await fireEvent.press(screen.getByRole('button', { name: 'Read aloud (R)' }));
+    expect(spoken.map((utterance) => utterance.text)).toEqual(['knjiga']);
+  });
+
+  it.each([
+    [true, []],
+    [false, ['knjiga']],
+  ])('when muted is %s, reads cards automatically: %j', async (muted, expected) => {
+    installStorage();
+    setAutoReadEnabled(true);
+    setSpeechMuted(muted);
+    installVoices([LANA]);
+    await revealBosnianCard();
+
+    expect(spoken.map((utterance) => utterance.text)).toEqual(expected);
   });
 
   it('shows no speaker button when the device has no voice for the language', async () => {

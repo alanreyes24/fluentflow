@@ -64,6 +64,7 @@ const NOVELTY_VOICES = new Set([
 const SPEAKING_RATE = 0.9;
 
 const AUTO_READ_KEY = 'fluentflow.autoRead';
+const MUTED_KEY = 'fluentflow.muted';
 const ENGINE_KEY = 'fluentflow.speechEngine';
 const NATURAL_VOICE_KEY = 'fluentflow.speechVoice';
 const AUDIO_OFF_DECKS_KEY = 'fluentflow.audioOffDecks';
@@ -371,6 +372,20 @@ export function setAutoReadEnabled(enabled: boolean): void {
     // Storage can be unavailable (private windows); the choice then lasts
     // only as long as the screen holding it.
   }
+}
+
+/**
+ * Whether the study screen is muted. Kept on this device, so muting the phone
+ * on a bus does not silence the desktop at home.
+ */
+export function speechMuted(): boolean {
+  return readSetting(MUTED_KEY) === 'true';
+}
+
+/** Mute or unmute studying. Muting also cuts off whatever is being read. */
+export function setSpeechMuted(muted: boolean): void {
+  writeSetting(MUTED_KEY, muted ? 'true' : 'false');
+  if (muted) stopSpeaking();
 }
 
 /** Natural voices are the default wherever they can be reached. */

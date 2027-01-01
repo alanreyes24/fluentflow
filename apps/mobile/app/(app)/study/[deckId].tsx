@@ -46,8 +46,10 @@ import {
   examplesUseNaturalVoice,
   onSpeechFallback,
   prefetchSpeech,
+  setSpeechMuted,
   speak,
   speakExample,
+  speechMuted,
   stopSpeaking,
   useCanSpeak,
   useCanSpeakExample,
@@ -116,19 +118,34 @@ export default function StudyScreen() {
   const card = queue[index] ?? null;
   const studyAhead = ahead === '1';
 
+  const showToast = useCallback((message: string, durationMs = 2400) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), durationMs);
+  }, []);
+
   // Read-aloud. On a reversed deck the target-language side is the answer, so
   // it is only spoken once revealed.
   const canSpeak = useCanSpeak(card?.language);
   const [autoRead] = useState(autoReadEnabled);
   const speakable = Boolean(card && canSpeak && (!deck?.reverseCards || revealed));
+  const [muted, setMuted] = useState(speechMuted);
+  const toggleMuted = useCallback(() => {
+    setSpeechMuted(!muted);
+    setMuted(!muted);
+  }, [muted]);
   const readAloud = useCallback(() => {
-    if (card && speakable) speak(card.front, card.language);
-  }, [card, speakable]);
+    if (!card || !speakable) return;
+    // Say why nothing is heard, rather than leaving the speaker looking broken.
+    if (muted) showToast(t('soundMuted'));
+    else speak(card.front, card.language);
+  }, [card, speakable, muted, showToast, t]);
   useEffect(() => {
-    if (!autoRead || !speakable || !card || editing) return;
+    if (muted || !autoRead || !speakable || !card || editing) return;
     speak(card.front, card.language);
     // Keyed on the card shown, not the card object: starring or editing a card
-    // replaces the object, and that should not read it again.
+    // replaces the object, and that should not read it again. Unmuting waits
+    // for the next card too.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoRead, speakable, card?.id, index]);
   useEffect(() => () => stopSpeaking(), []);
@@ -485,12 +502,6 @@ export default function StudyScreen() {
     [repository, card, exampleService, deck?.showExamples, refreshDecks, t],
   );
 
-  const showToast = useCallback((message: string, durationMs = 2400) => {
-    setToast(message);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), durationMs);
-  }, []);
-
   // When the natural voice cannot read a card (Gemini's daily limit is used
   // up, or the OmniVoice machine is off), the device's own voice reads it,
   // which sounds noticeably worse. Say so once a session, naming the voice
@@ -815,9 +826,32 @@ export default function StudyScreen() {
                   review: t('queueReview'),
                 }}
               />
-              <Label variant="caption" tone="faint" style={styles.counter}>
-                {index + 1} / {queue.length}
-              </Label>
+              <View style={styles.progressEnd}>
+                {canSpeak ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t(muted ? 'unmute' : 'mute')}
+                    onPress={toggleMuted}
+                    hitSlop={12}
+                    style={({ pressed }) => [styles.muteButton, { opacity: pressed ? 0.6 : 1 }]}
+                  >
+                    <Icon
+                      name={muted ? 'volumeOff' : 'volume'}
+                      size={compact ? 18 : 14}
+                      color={muted ? theme.colors.accent : theme.colors.textMuted}
+                    />
+                    {/* A phone has no room for the word beside the counts. */}
+                    {!compact ? (
+                      <Label variant="caption" tone={muted ? 'accent' : 'muted'}>
+                        {t(muted ? 'unmute' : 'mute')}
+                      </Label>
+                    ) : null}
+                  </Pressable>
+                ) : null}
+                <Label variant="caption" tone="faint" style={styles.counter}>
+                  {index + 1} / {queue.length}
+                </Label>
+              </View>
             </View>
           </View>
         </View>
@@ -933,6 +967,8 @@ export default function StudyScreen() {
                       <Spacer size={theme.spacing.lg} />
                       {deck?.showExamples !== false ? (
                         <ExampleBlock
+                          muted={muted}
+                          onMutedPress={() => showToast(t('soundMuted'))}
                           result={examples}
                           generating={generating}
                           onRegenerate={regenerate}
@@ -1220,6 +1256,8 @@ function ExampleBlock({
   onWordPress,
   language,
   deckId,
+  muted,
+  onMutedPress,
 }: {
   result: ExampleResult | null;
   generating: boolean;
@@ -1227,6 +1265,9 @@ function ExampleBlock({
   onWordPress: (word: string, sentence: string) => void;
   language: Card['language'];
   deckId: string;
+  muted: boolean;
+  /** A sentence's speaker was pressed while muted. */
+  onMutedPress: () => void;
 }) {
   const { t } = useI18n();
   const theme = useTheme();
@@ -1237,7 +1278,13 @@ function ExampleBlock({
   // user's own GPU, they are read in that voice like their card, unless the
   // deck's audio is switched off.
   const canSpeak = useCanSpeakExample(language, deckId);
-  const onSpeak = useCallback((sentence: string) => speakExample(sentence, language, deckId), [language, deckId]);
+  const onSpeak = useCallback(
+    (sentence: string) => {
+      if (muted) onMutedPress();
+      else speakExample(sentence, language, deckId);
+    },
+    [muted, onMutedPress, language, deckId],
+  );
 
   if (generating && !result) {
     return <Loading label={t('generatingExamples')} />;
@@ -1457,6 +1504,8 @@ const styles = StyleSheet.create({
   iconButtonTouch: { width: 44, height: 44 },
   touchTarget: { minHeight: 44 },
   progressBlock: { gap: 10, marginTop: 8 },
+  progressEnd: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  muteButton: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   counter: { fontVariant: ['tabular-nums'] },
   cardMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginBottom: 16 },
   showAnswer: { minHeight: 52 },
